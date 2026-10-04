@@ -326,15 +326,21 @@ proc setConfigValue*(path, key, value: string) =
   let scanned = scanLines(lines, path)
 
   var lastMatch = -1
+  var matches = 0
   var sectionEnd = -1
   for i, sl in scanned:
     if sl.kind == lkVariable and sameSection(sl, k) and sl.name == k.name:
       lastMatch = i
+      inc matches
     if sameSection(sl, k) and sl.kind != lkOther:
       sectionEnd = i
     elif sl.kind == lkSection and sectionEnd >= 0 and not sameSection(sl, k):
       discard  # a later section; sectionEnd already points inside ours
 
+  # Which of several values to replace is a guess, and git refuses to make
+  # it (`builtin/config.c:cmd_config_set`, "cannot overwrite
+  # multiple values with a single value") -- as `unsetConfigValue` does below.
+  failIf(matches > 1, key & " has multiple values")
   if lastMatch >= 0:
     lines[lastMatch] = scanned[lastMatch].indent & scanned[lastMatch].keyText &
                        " = " & quoteValue(value)

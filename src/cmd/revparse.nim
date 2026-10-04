@@ -6,11 +6,11 @@
 ##   a 40-digit ID, excluded ones prefixed `^`; `--verify` demands exactly one;
 ##   `--symbolic-full-name` and `--abbrev-ref` print the *ref* instead.
 ## * **a repository-layout oracle.** `--git-dir`, `--show-toplevel` and the
-##   three `--is-…` predicates, which is how every shell script written
+##   four `--is-…` predicates, which is how every shell script written
 ##   against git finds its bearings.
 ##
 ## In scope: `--verify`, `-q`, `--short[=<n>]`, `--symbolic-full-name`,
-## `--abbrev-ref[=strict|loose]`, `--git-dir`, `--show-toplevel`, the three
+## `--abbrev-ref[=strict|loose]`, `--git-dir`, `--show-toplevel`, the four
 ## `--is-…` predicates, revisions and `--`.  docs/minimize.md §3 trims
 ## `--show-cdup`, `--show-prefix`, `--git-path` and `--sq`, none of which
 ## appeared in the logs it surveyed; they are refused by name, because the
@@ -19,7 +19,8 @@
 ## ## Everything it does not understand, it echoes
 ##
 ## An argument that starts with `-` and is not an option `rev-parse` knows is
-## printed back unchanged, and one that resolves to nothing is printed and
+## printed back unchanged -- unless it is spelled like a layout query
+## (`--is-…`, `--show-…`, `--git-…`), whose echo would pass for an answer -- and one that resolves to nothing is printed and
 ## *then* diagnosed.  That is not sloppiness: `rev-parse` exists to be run by
 ## a script over its own argument list, sorting flags from revisions from
 ## paths, so passing the unrecognised through is the job
@@ -37,7 +38,8 @@ const usageText = """usage: gittle rev-parse [<options>] <args>…
    --abbrev-ref[=strict|loose]  print the shortest unambiguous ref name
    --git-dir                 the repository directory
    --show-toplevel           the working tree root
-   --is-inside-git-dir, --is-inside-work-tree, --is-bare-repository"""
+   --is-inside-git-dir, --is-inside-work-tree, --is-bare-repository,
+   --is-shallow-repository"""
 
 proc cmdRevParse*(c: Ctx, args: seq[string]): int =
   ## Entry point: a streaming interpreter over the arguments, printing
@@ -102,6 +104,10 @@ proc cmdRevParse*(c: Ctx, args: seq[string]): int =
     of "--is-inside-git-dir": echo insideGitDir
     of "--is-inside-work-tree": echo c.repo.workTree.len > 0 and not insideGitDir
     of "--is-bare-repository": echo c.repo.bare
+    # gittle cannot make a shallow repository, but git can make one it reads;
+    # `$GIT_COMMON_DIR/shallow` is what git asks (`shallow.c:is_repository_shallow`).
+    of "--is-shallow-repository":
+      echo fileExists(c.repo.commonDir / "shallow")
     of "--verify": verify = true
     of "-q", "--quiet": quiet = true
     of "--symbolic-full-name": symbolic = true
@@ -136,6 +142,11 @@ proc cmdRevParse*(c: Ctx, args: seq[string]): int =
       strictRef = not arg.endsWith("=loose")
       continue
 
+    # A layout *query* gittle does not have is refused, not echoed: the echo
+    # of `--is-shallow-repository` exits 0 and reads like an answer.
+    if arg.startsWith("--is-") or arg.startsWith("--show-") or
+       arg.startsWith("--git-") or arg == "--absolute-git-dir":
+      fail(arg & " is out of scope for gittle")
     if arg.len > 1 and arg[0] == '-':
       echo arg                      # an option we do not know: pass it through
       if verify: (if quiet: return 1 else: fail("Needed a single revision"))

@@ -622,6 +622,28 @@ check "config get --all" "1 2" \
   && bad "config unset --all left a value" || ok
 report "config get/list" "scopes, --all, exit status"
 
+# The pre-2.46 spellings, which are what scripts and habits type: each is a
+# subcommand under another name.  Compared on output, exit status and the
+# file left behind, including the refusal to overwrite one of several values.
+# `-l` is asked with `--local`: the `git()` wrapper above passes `-c` settings
+# that git would list and gittle never sees.
+CL1="$WORK/cfg-old-git"; CL2="$WORK/cfg-old-gittle"
+git init -q "$CL1"; git init -q "$CL2"
+printf '[multi]\n\tk = 1\n\tk = 2\n' | tee -a "$CL1/.git/config" >> "$CL2/.git/config"
+cl_ok=1; ncl=0
+for f in "user.x" "user.x val" "user.x" "--get user.x" "--get no.such" \
+         "multi.k" "--get multi.k" "--get-all multi.k" "--local -l" "--local --list" \
+         "multi.k three" "--unset multi.k" "--unset user.x" "--get user.x" \
+         "--unset-all multi.k" "--get-all multi.k"; do
+  ncl=$((ncl+1))
+  a=$(git -C "$CL1" config $f 2>/dev/null; echo "rc=$?")
+  b=$("$GITTLE" -C "$CL2" config $f 2>/dev/null; echo "rc=$?")
+  [ "$a" = "$b" ] || { cl_ok=0; echo "  config $f: $a | $b"; }
+done
+cmp -s "$CL1/.git/config" "$CL2/.git/config" || { cl_ok=0; echo "  the files differ"; }
+[ $cl_ok = 1 ] && { ok; report "config, older spelling" "$ncl forms, and the file"; } \
+               || bad "config, older spelling"
+
 # The parser has to survive the shapes a human writes by hand.
 cat > "$WORK/hand.config" <<'CFG'
 # a comment
@@ -1513,7 +1535,9 @@ for f in "--stat" "--name-only" "--raw" "" "--stat -- deep"; do
   cmp -s "$WORK/p5.dg" "$WORK/p5.dt" \
     || { sub_ok=0; echo "  diff $f from a subdirectory differs"; }
 done
-for f in "-n -E b" "-n -E b HEAD" "-l -E b"; do
+# `-E .` matches every file, so it is what shows that a grep with no pathspec
+# searches below the current directory and not the whole repository.
+for f in "-n -E b" "-n -E b HEAD" "-l -E b" "-l -E ." "-c -E . HEAD"; do
   nsub=$((nsub+1))
   ( cd "$SUB/sub" && git grep $f ) > "$WORK/p5.gg" 2>&1
   ( cd "$SUB/sub" && "$GITTLE" grep $f ) > "$WORK/p5.gt" 2>&1
@@ -1570,7 +1594,8 @@ grep_ok=1; ngrep=0
 GREPPAT="static the"
 [ $FULL = 1 ] && GREPPAT="static xdl_ TODO the Signed-off-by ^int [a-z]+_oid struct"
 for pat in $GREPPAT; do
-  for f in "-n" "-l" "" "-i -n" "-L" "-v -l" "-v -n" "--cached -n"; do
+  for f in "-n" "-l" "" "-i -n" "-L" "-v -l" "-v -n" "--cached -n" "-c" "-c -v" \
+           "-I -l" "-I -L" "-I -c"; do
     ngrep=$((ngrep+1))
     git -C "$REFREPO" grep -E $f -e "$pat" > "$WORK/p5.gg" 2>&1; ga=$?
     "$GITTLE" -C "$REFREPO" grep -E $f -e "$pat" > "$WORK/p5.gt" 2>&1; gb=$?
@@ -1581,7 +1606,7 @@ done
 # A tree search prefixes every path with the name it was asked by, and -z, -q
 # and --color have shapes of their own.
 for f in "-n alpha HEAD" "-n -z static" "-l -z static" "--color -n static" \
-         "-n static HEAD"; do
+         "-n static HEAD" "-c -z static" "-c --color static" "-c static HEAD"; do
   ngrep=$((ngrep+1))
   git -C "$REFREPO" grep -E $f > "$WORK/p5.gg" 2>&1; ga=$?
   "$GITTLE" -C "$REFREPO" grep -E $f > "$WORK/p5.gt" 2>&1; gb=$?
@@ -1651,7 +1676,9 @@ p6norm(){ sed -e '/^hint:/d' -e 's/^fatal: //' -e 's/^gittle: //' -e "s/'git /'g
 p6dir=""
 ro1(){
   local ao as ae bo bs be t="$WORK/ro.$BASHPID"
-  ao=$( cd "$p6dir" && git "$@" 2>"$t.ea" ); as=$?
+  # GITONLY is the cuts git has to be told about and gittle refuses by name:
+  # `--no-renames`, `--diff-merges=off`, `--no-use-mailmap`.
+  ao=$( cd "$p6dir" && git "${@:1:1}" ${GITONLY:-} "${@:2}" 2>"$t.ea" ); as=$?
   ae=$(p6norm < "$t.ea")
   bo=$( cd "$p6dir" && "$GITTLE" "$@" 2>"$t.eb" ); bs=$?
   be=$(p6norm < "$t.eb")
@@ -1836,7 +1863,8 @@ p6ro rev-parse --symbolic-full-name main..side
 p6ro rev-parse -- a.txt;                p6ro rev-parse HEAD a.txt
 p6ro rev-parse --foo;                   p6ro rev-parse --short main..side
 for f in --git-dir --show-toplevel \
-         --is-inside-git-dir --is-inside-work-tree --is-bare-repository; do
+         --is-inside-git-dir --is-inside-work-tree --is-bare-repository \
+         --is-shallow-repository; do
   p6ro rev-parse $f
 done
 # From a subdirectory: `:path` is root-relative and `:./path` is not, and the
@@ -1877,6 +1905,80 @@ for a in "--abbrev-ref refs/tags/dup" "--abbrev-ref refs/heads/dup" \
 done
 [ $p6ok = 1 ] && { ok; report "abbrev-ref, ambiguous" "$p6n forms over a branch and a tag named alike"; } \
               || bad "abbrev-ref, ambiguous"
+
+# ------------------------------------------------- the usage review's bugs
+# docs/review-10-03.md replayed every git command typed in this machine's
+# tool-call logs through both tools.  What it found were answers that *look*
+# like answers: `log -S` printing every commit, `show <c> -- <path>` refused,
+# a BRE `\|` silently matching nothing.  Each is pinned here.
+#
+# U1: `-S` and `--diff-filter` limit the commits, not only the pairs under
+# them.  The `-n`/`--skip` forms are the subtle part: `--skip` counts commits
+# the pickaxe hides, `-n` does not, and `--reverse -n` takes its commits before
+# any of them is diffed (`builtin/log.c:cmd_log_walk`).
+UR=$(git -C "$REFREPO" rev-parse HEAD~60)
+[ $FULL = 1 ] && UR=$(git -C "$REFREPO" rev-parse HEAD~400)
+p6ok=1; p6n=0; p6dir="$REFREPO"; p6what="log"
+pick1(){ GITONLY="$NOREN" ro1 log --format=%H "$UR..HEAD" "$@"; }
+fanstart
+for f in "-Sthe_repository" "--diff-filter=A" "--diff-filter=M" "--diff-filter=AD" \
+         "-Sthe_repository -- builtin" "--skip=2 -n3 -Sthe_repository" \
+         "-n4 --diff-filter=A" "--reverse -n40 --diff-filter=A" \
+         "-Sthe_repository --name-status" "--diff-filter=A --stat"; do
+  fanjob pick1 $f
+done
+fanwait
+[ $p6ok = 1 ] && { ok; report "log -S, --diff-filter" "$p6n forms limit the commits"; } \
+              || bad "log -S, --diff-filter"
+
+# U3: `show <commit> -- <path>`.  A commit that does not touch the paths is
+# not shown at all, header included -- git prunes by pathspec even under
+# `--no-walk` -- and `show <commit> <path>` works without the `--` when the
+# path is in the working tree.
+SC=$(git -C "$REFREPO" rev-list --no-merges -1 HEAD~5)
+SC2=$(git -C "$REFREPO" rev-list --no-merges -1 "$SC~1")
+SP=$(git -C "$REFREPO" diff-tree --no-commit-id --name-only -r "$SC" | head -1)
+p6ok=1; p6n=0; p6dir="$REFREPO"; p6what="show"
+for f in "--stat $SC -- $SP" "--name-only $SC $SP" "--stat $SC -- Makefile" \
+         "--stat $SC2 $SC -- $SP" "-s $SC -- nosuch-dir" \
+         "--stat v2.50.0 -- Makefile" "$SC:$SP -- Makefile"; do
+  GITONLY="$NOMAILMAP $NOREN $NOCC" p6ro show $f
+done
+# A path that is neither a revision nor a file is refused, not guessed at.
+P6ERR=0 p6ro show "$SC" nosuch-file
+[ $p6ok = 1 ] && { ok; report "show <commit> -- <path>" "$p6n forms"; } \
+              || bad "show <commit> -- <path>"
+
+# U4, U6 and the long-option prefix rule, on the shared fixture.
+p6ok=1; p6n=0; p6dir="$P6/fix"; p6what=""
+# ISO 8601 with the seconds left off, `T` or a space.
+for d in "1700000000" "2023-11-14T22:13" "2023-11-14 22:13" "2023-11-14T22:14Z" \
+         "2023-11-14T23:14+01:00"; do
+  p6ro log --format=%H --since="$d"; p6ro log --format=%H --until="$d"
+done
+# Unique prefixes of long options: taken by the parse-options commands, and
+# refused by `log`, `show`, `diff` and `rev-list`, which git parses by exact
+# name.  The refusal's text differs (gittle has no 129), so only that it is
+# one is compared.
+p6ro status --untracked=all --short; p6ro status --untr=all --shor
+p6ro branch --lis; p6ro tag --lis
+for f in "log --onel" "show --onel" "diff --stat --name-on" "rev-list --max-c=1 HEAD"; do
+  p6n=$((p6n+1))
+  ( cd "$P6/fix" && git $f ) >/dev/null 2>&1 && { p6ok=0; echo "  git took $f"; }
+  ( cd "$P6/fix" && "$GITTLE" $f ) >/dev/null 2>&1 && { p6ok=0; echo "  gittle took $f"; }
+done
+# U6: `\|` is alternation in git's default BRE and a literal in gittle's ERE.
+# Under `-E` both read it as the literal, so that is compared; without it
+# gittle refuses rather than answer with nothing.
+p6ro log --format=%H -E --grep='one\|two'
+p6ro grep -n -E 'a\|b'
+for f in "log --grep=one\|two" "grep a\|b"; do
+  p6n=$((p6n+1))
+  out=$( cd "$P6/fix" && "$GITTLE" $f 2>&1 ) && { p6ok=0; echo "  gittle took $f"; }
+  case "$out" in *'\|'*) ;; *) p6ok=0; echo "  $f: the refusal does not name \\|";; esac
+done
+[ $p6ok = 1 ] && { ok; report "dates, prefixes, BRE" "$p6n forms"; } \
+              || bad "dates, prefixes, BRE"
 
 # ------------------------------------------------------------- merge-base
 # Over the reference repository, because a merge base is only interesting on
@@ -2753,6 +2855,20 @@ p8mut remote set-url origin "file://$P8/elsewhere"
 [ $p8ok = 1 ] && { ok; report "remote" "$p8n subcommand forms"; } \
               || bad "remote"
 
+# -------------------------------------------------------------- ls-remote
+# git asks for protocol v2 and gittle speaks v0, and the two answers have to
+# be the same list: v0 hands peeled tags over as `^{}` lines where v2 attaches
+# them, and git sorts by name whichever arrived.
+p6ok=1; p6n=0; p6dir="$P8/fix"; p6what="ls-remote"
+for f in "" "--refs" "-b" "-t" "--branches --tags" "--refs -t"; do
+  p6ro ls-remote $f "$SRC"
+done
+for pat in main refs/heads/main 'v*' ain; do p6ro ls-remote "$SRC" "$pat"; done
+p6ro ls-remote --exit-code "$SRC" nothing; p6ro ls-remote --exit-code "$SRC" main
+# With no repository named, the default remote, and its URL on stderr.
+p6ro ls-remote; p6ro ls-remote -q; p6ro ls-remote origin; p6ro ls-remote --tags origin
+[ $p6ok = 1 ] && { ok; report "ls-remote" "$p6n forms"; } || bad "ls-remote"
+
 # ------------------------------------------------ the URL forms, parsed only
 # `fetch` against a host that does not exist is the cheapest way to see which
 # command gittle would have run; the failure is ssh's, not gittle's.
@@ -2803,10 +2919,15 @@ rm -rf "$P10/ig"; mkdir -p "$P10/ig"
 ( cd "$P10/ig"
   git init -q -b main .
   printf '*.log\n!keep.log\n\nbuild/\n/root-only.txt\nsub/deep.txt\n**/anywhere.bin\n' > .gitignore
-  mkdir -p sub/nested build tracked
+  # `**/` matches zero directories as well as several, at the start and in
+  # the middle (docs/review-10-03.md U2).
+  printf '**/reference/**/*.pdf\nmid/**/end.txt\n' >> .gitignore
+  mkdir -p sub/nested build tracked reference/data sub/reference mid/x/y
   printf 'local.tmp\n!*.log\n' > sub/.gitignore
   touch a.log keep.log root-only.txt sub/deep.txt sub/local.tmp sub/x.log \
-        build/out.o sub/nested/anywhere.bin plain.txt tracked/t.txt info-ex.txt
+        build/out.o sub/nested/anywhere.bin plain.txt tracked/t.txt info-ex.txt \
+        reference/top.pdf reference/data/x.pdf sub/reference/y.pdf mid/end.txt \
+        mid/x/y/end.txt
   printf 'info-ex.txt\n' > .git/info/exclude
   git add .gitignore sub/.gitignore tracked/t.txt >/dev/null 2>&1 )
 printf 'global-ig.txt\n' > "$P10/globalignore"
@@ -2816,7 +2937,8 @@ p6ok=1; p6n=0; p6dir="$P10/ig"; p6what="check-ignore"
 for f in "" "-v"; do
   for p in a.log keep.log root-only.txt sub/deep.txt sub/local.tmp sub/x.log \
            build build/out.o sub/nested/anywhere.bin plain.txt sub .gitignore \
-           tracked tracked/t.txt info-ex.txt; do
+           tracked tracked/t.txt info-ex.txt reference/top.pdf \
+           reference/data/x.pdf sub/reference/y.pdf mid/end.txt mid/x/y/end.txt; do
     p6ro check-ignore $f -- "$p"
   done
 done

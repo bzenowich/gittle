@@ -6,14 +6,14 @@ share a repository with real git, and plausible in a busybox-class environment.
 - **On-disk compatible.** A gittle repository *is* a git repository. Real git
   and gittle operate on the same working tree, in any order, without either
   noticing.
-- **44 commands**, covering the daily loop for a human or an agent — from
+- **45 commands**, covering the daily loop for a human or an agent — from
   `init` and `add` through `merge`, `rebase`, `stash` and `worktree` to
   `clone`, `fetch` and `push`.
 - **A transport client, not a server**: gittle clones from, fetches from and
   pushes to an ordinary git host over ssh; it does not host one.
 - **One static binary**, busybox-style `argv[0]` dispatch, ~3.2 MB.
-- **11,124 lines of Nim** across 79 files, every function documented — plus
-  6,867 lines of comment, which do not count against the budget, because
+- **11,290 lines of Nim** across 80 files, every function documented — plus
+  6,997 lines of comment, which do not count against the budget, because
   being readable was the point.
 - **Two runtime dependencies**: zlib, linked, and `diff(1)` on `PATH` — the
   edit script comes from the `diff` every Unix has, gittle does the rest.
@@ -56,7 +56,7 @@ The design rules that follow from those goals, with their reasoning, are in
 ## Status
 
 **v1 is feature-complete, and has been through two minimisation passes.**
-`tests/oracle.sh` is green — **175 checks passed, 0 failed** — and those
+`tests/oracle.sh` is green — **180 checks passed, 0 failed** — and those
 checks are differential: the same input goes through real git and through
 gittle, and the comparison is not only stdout but every ref, reflog, config
 entry, index entry, object, packed state, in-progress marker and working-tree
@@ -66,16 +66,17 @@ phase's eleven bugs were found.
 
 | | |
 |---|---:|
-| commands | 44 |
-| lines of code (non-blank, non-comment) | 11,124 |
-| of which engine (`src/*.nim`, 39 files) | 6,996 |
-| of which commands (`src/cmd/*.nim`, 40 files) | 4,128 |
-| oracle checks | 175 |
+| commands | 45 |
+| lines of code (non-blank, non-comment) | 11,290 |
+| of which engine (`src/*.nim`, 39 files) | 7,051 |
+| of which commands (`src/cmd/*.nim`, 41 files) | 4,239 |
+| oracle checks | 180 |
 | binary, dynamic / static | 2.3 MB / 3.2 MB |
 
 The history: 13,872 lines at feature-complete, 11,724 after the first
 minimisation pass ([`docs/minimize.md`](docs/minimize.md)), 11,124 after the
-second ([`docs/minimize-2.md`](docs/minimize-2.md)). Both documents record
+second ([`docs/minimize-2.md`](docs/minimize-2.md)), 11,290 after the
+fixes and additions of [`docs/review-10-03.md`](docs/review-10-03.md). Both documents record
 what was cut, why, and what each cut cost — including the estimates that were
 wrong and the reason they were wrong.
 
@@ -130,19 +131,19 @@ so each divergence below is *tested* rather than merely absent.
 
 ## What is supported
 
-44 commands. Every option each one takes is in `gittle <command> -h`, which is
+45 commands. Every option each one takes is in `gittle <command> -h`, which is
 generated from the same table the parser reads, so a command cannot document
 an option it does not have.
 
 | Area | Commands | Notes |
 |---|---|---|
-| Repository | `init`, `clone`, `config` | `--bare`, `-b <branch>`; `config` in `list`/`get`/`set`/`unset` form, local, global or a named file |
+| Repository | `init`, `clone`, `config` | `--bare`, `-b <branch>`; `config` in `list`/`get`/`set`/`unset` form or the older `--get`/`--unset`/`-l`/`<key> [<value>]` spelling, local, global or a named file |
 | Staging | `add` (`stage`), `rm`, `mv`, `restore`, `reset` | pathspecs with `literal`, `glob`, `icase`, `top` and `exclude` magic; `reset --soft/--mixed/--hard` |
-| Inspection | `status`, `diff`, `log`, `show`, `grep`, `reflog` | `status` in long, `-s`, `--porcelain=v1` and `v2` forms; `diff` as patch, `--stat`, `--numstat`, `--raw`, `--name-only`, `--name-status`, `-z`, `-U<n>`, `-S`, `--diff-filter`; `--color` on all of them |
+| Inspection | `status`, `diff`, `log`, `show`, `grep`, `reflog` | `status` in long, `-s`, `--porcelain=v1` and `v2` forms; `diff` as patch, `--stat`, `--numstat`, `--raw`, `--name-only`, `--name-status`, `-z`, `-U<n>`, `-S`, `--diff-filter` (which also limit `log`); `grep` with `-c`, `-I`, `-l`/`-L`; `--color` on all of them |
 | History | `rev-list`, `rev-parse`, `merge-base`, `for-each-ref`, `cat-file`, `ls-tree`, `ls-files`, `hash-object`, `write-tree` | `--topo-order`, `--date-order`, `--reverse`, `--first-parent`, `--left-right`, `--objects`, `--grep`/`--author`, `--since`/`--until` (ISO dates), `--pretty=<format>` including `format:<fmt>` |
 | Branches | `branch`, `checkout`, `switch`, `tag`, `update-ref` | create, delete, rename, list, `--contains`; upstream tracking via `-t`, reported by `branch -vv` and `status` |
 | Merging | `merge`, `merge-file`, `cherry-pick`, `revert`, `rebase`, `stash` | one three-way strategy, recursive over multiple merge bases, byte-identical conflict markers; `merge`, `cherry-pick`, `revert` and `rebase` stop, resume and abort through the same on-disk sequencer state, interchangeably with git's |
-| Remotes | `remote`, `fetch`, `pull`, `push` | ssh and local-path URLs, protocol v0; refspecs, `--force`, `--force-with-lease`, `--prune`, `--tags`, `-u`, `--dry-run`, delete-by-refspec |
+| Remotes | `remote`, `ls-remote`, `fetch`, `pull`, `push` | ssh and local-path URLs, protocol v0; `ls-remote` with patterns, `--branches`, `--tags`, `--refs`; refspecs, `--force`, `--force-with-lease`, `--prune`, `--tags`, `-u`, `--dry-run`, delete-by-refspec |
 | Working trees | `worktree` | `add`, `list`, `move`, `remove`, `prune`; a branch is checked out in at most one worktree, enforced across `worktree`, `checkout`, `switch` and `branch` |
 | Housekeeping | `gc`, `clean`, `check-ignore` | `clean -x` means "as if there were no ignore files", not "delete ignored files too"; `gc` is a fetch with chosen haves — the remote's `pack-objects` sends this repository's own history back as one properly deltified pack — so it is additive, never prunes, and runs by hand or on its own at the end of a push once `gc.auto` loose objects have piled up |
 
@@ -189,7 +190,7 @@ and the oracle asserts that it does.
 | **Revision spellings** `:/text`, `^{/regex}`, `@{-1}`, `@{push}` | Zero uses across the 509 logged invocations; each is a second walk or a second model. They refuse loudly rather than being reinterpreted as a path |
 | **`--date=relative`** | Cut in the first minimisation pass |
 | **Notes, replace, bundle, archive, filter-branch, maintenance** | Not in the daily loop |
-| **Unshipped plumbing** — `update-index`, `read-tree`, `symbolic-ref`, `ls-remote`, `commit-tree`, `pack-objects`, `index-pack`, and never-in-scope `fsck`, `repack`, `prune`, `count-objects`, `show-ref`, `name-rev`, `verify-pack` | The first seven were command-line wrappers over engines that stayed; nothing called them, so ~706 lines came out in the first minimisation pass. `rev-parse`, `for-each-ref`, `cat-file`, `ls-tree`, `ls-files` and `write-tree` cover what the logs actually type |
+| **Unshipped plumbing** — `update-index`, `read-tree`, `symbolic-ref`, `commit-tree`, `pack-objects`, `index-pack`, and never-in-scope `fsck`, `repack`, `prune`, `count-objects`, `show-ref`, `name-rev`, `verify-pack` | The first six (and `ls-remote`, since restored) were command-line wrappers over engines that stayed; nothing called them, so ~706 lines came out in the first minimisation pass. `rev-parse`, `for-each-ref`, `cat-file`, `ls-tree`, `ls-files` and `write-tree` cover what the logs actually type |
 | **Foreign SCM bridges** — `svn`, `p4`, `cvs*` | Not in scope at any point |
 | **A pager, and credential helpers** | gittle never pages; ssh does the authentication |
 
@@ -213,7 +214,7 @@ Everything a script reads — `--short`, `--porcelain`, `--name-only`,
 docs/     the scope inventory (01-15), the plan, the phase notes, the
           minimisation records, and the raw tool-call logs the scope came from
 src/      the engine (39 modules)
-src/cmd/  one module per command (40)
+src/cmd/  one module per command (41)
 tests/    oracle.sh, the differential suite; selftest.nim for the pure engines
 ```
 

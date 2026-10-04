@@ -88,7 +88,7 @@ proc cmdLog*(c: Ctx, args: seq[string]): int =
   ## then walk and print each commit that the limiters admit.
   let repo = c.repo
   let p = parse(@options & @walkOptions & @diffOptions, args, "log", synopsis,
-                numeric = true)
+                numeric = true, abbrev = false)
   let w = newRevWalk(repo)
   var ri = initRevInput()
   var opts = PrettyOpts(kind: pkMedium, now: dateNow())
@@ -101,6 +101,7 @@ proc cmdLog*(c: Ctx, args: seq[string]): int =
   var greps, authors, committers: seq[string]
   var icase = false
   var fixed = false
+  var extended = false
   # In order: a revision, a walk option and `--not` all depend on what came
   # before them.
   for (k, v) in p.occurrences:
@@ -121,10 +122,11 @@ proc cmdLog*(c: Ctx, args: seq[string]): int =
       of "committer": committers.add v
       of "regexp-ignore-case": icase = true
       of "fixed-strings": fixed = true
+      of "extended-regexp": extended = true
       else: discard
-  for g in greps: lim.grep.add compileRegex(g, icase, fixed)
-  for g in authors: lim.author.add compileRegex(g, icase, fixed)
-  for g in committers: lim.committer.add compileRegex(g, icase, fixed)
+  for g in greps: lim.grep.add compileRegex(g, icase, fixed, extended)
+  for g in authors: lim.author.add compileRegex(g, icase, fixed, extended)
+  for g in committers: lim.committer.add compileRegex(g, icase, fixed, extended)
 
   failIf(decorateMode notin ["short", "full", "auto", "no"],
          "invalid --decorate argument: " & decorateMode)
@@ -152,13 +154,30 @@ proc cmdLog*(c: Ctx, args: seq[string]): int =
   checkDiffOpts(dopts)
   opts.nulTerminate = dopts.nulTerminate
 
-  proc render(o: Oid, commit: Commit, parents: seq[Oid], left: bool): string =
-    ## One commit, and the diff under it if any format was asked for.
+  # `-S` and `--diff-filter` limit the *commits*, not only the pairs under
+  # them: a commit none of whose pairs survive is not shown at all
+  # (`log-tree.c:log_tree_commit` prints the header only once the diff has
+  # something in it, unless `always_show_header`, which only `show` sets).
+  # A merge has no diff here, so it never survives either.
+  let diffLimits = dopts.pickaxe.len > 0 or
+                   (dopts.filter.len > 0 and dopts.filter != "*")
+
+  proc diffOf(commit: Commit): tuple[text: string, changed: bool] =
+    ## The commit's diff against its parent, after the filters.
     ##
     ## A merge has none: the combined formats are cut (docs/03), so there is
     ## nothing to show against several parents at once.  A root commit is
     ## diffed against the empty tree, which is what the null object ID means
     ## to `pairsTreeTree`.
+    if commit.parents.len > 1: return
+    let old = if commit.parents.len == 1:
+                repo.peelTo(commit.parents[0], otTree).oid
+              else: nullOid
+    renderDiff(repo, pairsTreeTree(repo, old, commit.tree, ps), dopts)
+
+  proc render(o: Oid, commit: Commit, parents: seq[Oid], left: bool,
+              d: tuple[text: string, changed: bool]): string =
+    ## One commit, and the diff `d` under it if any format was asked for.
     # The parents handed in are the *rewritten* ones under a pathspec, so the
     # printed ancestry only names commits that are in the output.
     var c = commit
@@ -168,12 +187,7 @@ proc cmdLog*(c: Ctx, args: seq[string]): int =
     result = formatOne(repo, o, c, opts,
                        mark = if not ri.leftRight: ""
                               elif left: "< " else: "> ")
-    if not wantDiff or commit.parents.len > 1: return
-    let old = if commit.parents.len == 1:
-                repo.peelTo(commit.parents[0], otTree).oid
-              else: nullOid
-    let d = renderDiff(repo, pairsTreeTree(repo, old, commit.tree, ps), dopts)
-    if not d.changed: return
+    if not wantDiff or not d.changed: return
     # One blank line between the message and the diff, and none after a
     # `oneline` header (`log-tree.c:log_tree_diff_flush`).  `---` goes on that
     # line when a stat and a patch were both asked for -- the only place the
@@ -188,12 +202,23 @@ proc cmdLog*(c: Ctx, args: seq[string]): int =
   var skipped = 0
   for e in w.walk:
     if not lim.selects(e.commit): continue
+    # The two counts differ under `-S`, and git is the measure (R8).
+    # `--skip` is spent in the walk, before any diff, so it counts commits the
+    # pickaxe goes on to hide; `-n` counts only what is shown, because
+    # `builtin/log.c:cmd_log_walk` gives the walk one more commit each time
+    # `log_tree_commit` shows nothing.  Except under `--reverse`: there the
+    # walk has already handed over its `-n` commits, reversed, before any of
+    # them is diffed, so `--reverse -n2 -S x` can show none at all.
     if skipped < ri.skip:
       inc skipped
       continue
     if ri.maxCount >= 0 and shown >= ri.maxCount: break
+    let d = if wantDiff or diffLimits: diffOf(e.commit) else: ("", false)
+    if diffLimits and not d.changed:
+      if ri.reverse: inc shown
+      continue
     inc shown
-    entries.add render(e.oid, e.commit, e.parents, e.left)
+    entries.add render(e.oid, e.commit, e.parents, e.left, d)
 
   if ri.reverse:
     for k in 0 ..< entries.len div 2:

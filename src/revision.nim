@@ -240,7 +240,7 @@ proc resolveName(repo: Repository, name: string): tuple[ok: bool, oid: Oid] =
 # Layer 2: a <rev>
 # ---------------------------------------------------------------------------
 
-proc tryResolveRev(repo: Repository, spec: string): tuple[ok: bool, oid: Oid]
+proc tryResolveRev*(repo: Repository, spec: string): tuple[ok: bool, oid: Oid]
 
 proc nthParent(repo: Repository, spec: string, n: int): tuple[ok: bool, oid: Oid] =
   ## `<rev>^<n>`.  `^0` is not a parent at all: it is "this, as a commit",
@@ -338,7 +338,7 @@ proc splitColon(spec: string): int =
     elif ch == ':' and depth == 0: return i
   -1
 
-proc tryResolveRev(repo: Repository, spec: string): tuple[ok: bool, oid: Oid] =
+proc tryResolveRev*(repo: Repository, spec: string): tuple[ok: bool, oid: Oid] =
   ## A whole `<rev>`.  The order is git's, and each step is tried on the
   ## *entire* string before the string is taken apart, so that a ref whose
   ## name contains an operator character still wins.

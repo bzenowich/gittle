@@ -9,10 +9,11 @@
 ## | a tree | `grep <pattern> <commit>`: paths are prefixed `<what you typed>:` |
 ##
 ## In scope: one pattern (`-e` or the first bare argument), `-i`, `-v`, `-E`,
-## `-F`, `-n`, `-l`, `-L`, `-q`, `-z`, `--cached`, `--color[=<when>]`,
-## revisions and pathspecs.  docs/minimize.md §3 trims the rest -- `-A`/`-B`/
-## `-C` context, `-c`, `-w`, `-h`/`-H`, `--no-index` and a second `-e` --
-## because none of them appeared in the logs it surveyed.  Each is refused by
+## `-F`, `-n`, `-l`, `-L`, `-c`, `-q`, `-z`, `-I`, `--cached`,
+## `--color[=<when>]`, revisions and pathspecs.  docs/minimize.md §3 trims the
+## rest -- `-A`/`-B`/`-C` context, `-w`, `-h`/`-H`, `--no-index` and a second
+## `-e` -- because none of them appeared in the logs it surveyed.  (`-c` was
+## trimmed too, and came back when docs/review-10-03.md §2 found it typed.)  Each is refused by
 ## name rather than misread as a pattern or a path.
 ##
 ## ## The patterns are ERE, always
@@ -30,7 +31,9 @@
 ##
 ## A binary file is never quoted line by line: it gets `Binary file <name>
 ## matches` and nothing else, and counts as one match for `-l`, `-L` and the
-## exit status.
+## exit status.  `-I` takes it out of the search altogether: it matches
+## nothing, and is not listed by `-L` either, because git returns before the
+## `-L` bookkeeping (`grep.c:grep_source_1`, `GREP_BINARY_NOMATCH`).
 
 import std/[posix, strutils]
 import ../cli, ../index, ../objects, ../pathspec, ../regex, ../repository,
@@ -49,7 +52,7 @@ const
 type
   GrepOpts = object
     lineNumbers, invert, quiet, nulTerm, color: bool
-    filesWith, filesWithout: bool
+    filesWith, filesWithout, count, noBinary: bool
 
   Blob = object
     name: string     ## what to print, already prefixed with `<tree>:` if any
@@ -67,7 +70,7 @@ proc searchBlob(b: Blob, re: Regex, o: GrepOpts, out0: var string): int =
   # ending in `\n` has no empty final line -- and an **empty file has no lines
   # at all**, which is not a detail: without it, `-L` and `-v -l` list every
   # empty file, and the reference repository has three.
-  let quote = not (o.quiet or o.filesWith or o.filesWithout)
+  let quote = not (o.quiet or o.filesWith or o.filesWithout or o.count)
   let binary = isBinary(b.text)
   # git's `-z` puts a NUL after the file name *and* after the line number
   # (`grep.c:output_sep`); otherwise each is followed by a painted `:`.  The
@@ -103,6 +106,11 @@ proc searchBlob(b: Blob, re: Regex, o: GrepOpts, out0: var string): int =
     i = e + 1
   if binary and result > 0 and quote:
     out0.add "Binary file " & o.paint(colFile, b.name) & " matches\n"
+  # `-c`: `<name>:<count>`, and nothing for a file with none -- git's own
+  # NEEDSWORK comment in `grep.c:grep_source_1` says why it is not `grep(1)`'s
+  # `name:0`.  `-q`, `-l` and `-L` all stop before the count is printed.
+  if o.count and result > 0 and not (o.quiet or o.filesWith or o.filesWithout):
+    out0.add o.paint(colFile, b.name) & sep & $result & "\n"
 
 const
   synopsis = "[<options>] [-e] <pattern> [<tree>…] [--] [<pathspec>…]"
@@ -115,14 +123,16 @@ const
     opt("-n|--line-number", help = "prefix each line with its number"),
     opt("-l|--files-with-matches|--name-only", help = "names only"),
     opt("-L|--files-without-match", help = "names of files with no match"),
+    opt("-c|--count", help = "the number of matching lines in each file"),
     opt("-q|--quiet", help = "print nothing; the exit status is the answer"),
+    opt("-I", help = "do not search binary files"),
     opt("-z|--null", help = "NUL after each file name"),
     opt("--cached", help = "search the index rather than the working tree"),
     opt("--color", okOptValue, arg = "[=<when>]", help = "colour matches: always, never or auto"),
     opt("--no-color"),
     opt("-G|--basic-regexp|-P|--perl-regexp", okRefused,
         help = "gittle's patterns are POSIX extended regular expressions, always (docs/07)"),
-    opt("-c|--count|-w|--word-regexp|-h|-H|--no-index|--and|--or|--not|-f", okRefused,
+    opt("-w|--word-regexp|-h|-H|--no-index|--and|--or|--not|-f", okRefused,
         help = "docs/minimize.md §3"),
     opt("-A|-B|-C|--context|--after-context|--before-context", okRefused,
         help = "context lines are out of scope (docs/minimize.md §3)"),
@@ -151,6 +161,8 @@ proc cmdGrep*(c: Ctx, args: seq[string]): int =
   o.filesWith = p.has "files-with-matches"
   o.filesWithout = p.has "files-without-match"
   o.quiet = p.has "quiet"
+  o.count = p.has "count"
+  o.noBinary = p.has "I"
   o.nulTerm = p.has "null"
   for (k, v) in p.occurrences:
     if k == "no-color": o.color = false
@@ -161,7 +173,7 @@ proc cmdGrep*(c: Ctx, args: seq[string]): int =
         of "auto": isatty(stdout.getFileHandle()) != 0
         else: fail("invalid --color argument: " & v)
   failIf(not havePattern, "no pattern given\n" & p.use)
-  let re = compileRegex(pattern, icase, fixed)
+  let re = compileRegex(pattern, icase, fixed, p.has "extended-regexp")
   let repo = c.repo
 
   # Anything in `rest` that names a tree is a revision; everything from the
@@ -177,6 +189,10 @@ proc cmdGrep*(c: Ctx, args: seq[string]): int =
         trees.add (r, t)
         continue
     specs.add r
+  # No pathspec means the directory the command was run in, not the whole
+  # repository: `builtin/grep.c` hands the prefix to `parse_pathspec` with
+  # `PATHSPEC_PREFER_CWD`.  `log` and `diff` prefer the top instead.
+  if specs.len == 0 and repo.prefix.len > 0: specs.add "."
   let ps = parsePathspec(specs, repo.prefix)
 
   var blobs: seq[Blob]
@@ -212,6 +228,7 @@ proc cmdGrep*(c: Ctx, args: seq[string]): int =
   var out0 = ""
   var any = false
   for b in blobs:
+    if o.noBinary and isBinary(b.text): continue
     let n = searchBlob(b, re, o, out0)
     if n > 0: any = true
     if o.quiet:

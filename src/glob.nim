@@ -7,7 +7,8 @@
 ##
 ##   `?`        one character
 ##   `*`        any run of characters
-##   `**`       any run of characters *including* `/`, in pathname mode
+##   `**`       any run of characters *including* `/`, in pathname mode,
+##              when it is a whole component: `**/x`, `a/**/b`, `a/**`
 ##   `[abc]`    one of a set; `[a-z]` ranges, `[!abc]` or `[^abc]` negated
 ##   `\x`       a literal `x`
 ##
@@ -100,11 +101,23 @@ func matchFrom(pat: string, pi: int, s: string, si: int,
     case pat[p]
     of '*':
       # A run of stars is one wildcard, and two or more of them (`**`) is the
-      # opt-out from pathname mode -- only that form may cross a `/`.  So
+      # opt-out from pathname mode -- only that form may cross a `/`, and only
+      # when it is a whole path component: at the start or after a `/`, and at
+      # the end or before one.  Anywhere else, `a**b`, it is a plain `*`.  So
       # `***` behaves like `**`, which is what collapsing the run buys.
       let star = p
       while p < pat.len and pat[p] == '*': inc p
-      let crossSlash = not pathname or p - star >= 2
+      let component = (star == 0 or pat[star - 1] == '/') and
+                      (p >= pat.len or pat[p] == '/' or
+                       (pat[p] == '\\' and p + 1 < pat.len and pat[p + 1] == '/'))
+      let crossSlash = not pathname or (p - star >= 2 and component)
+      # `**/` is "zero or more directories", and zero has to be tried apart:
+      # the `/` after the stars is a literal the run of characters cannot
+      # supply, so `**/x` would never match a top-level `x`, nor `a/**/b` the
+      # path `a/b` (`wildmatch.c:dowild`, the `<star star slash>` comment).
+      if pathname and crossSlash and p < pat.len and pat[p] == '/' and
+         matchFrom(pat, p + 1, s, i, flags):
+        return true
       # A trailing star takes the whole rest, provided it is allowed to.
       if p >= pat.len: return crossSlash or s.find('/', i) < 0
       var j = i

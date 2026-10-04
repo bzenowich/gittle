@@ -302,6 +302,19 @@ proc treesDiffer*(repo: Repository, a, b: Oid, ps: Pathspec,
   for f in bn:
     if find(an, f.name) < 0 and side(f, prefix & f.name): return true
 
+proc changesPaths*(repo: Repository, c: Commit, ps: Pathspec): bool =
+  ## Would the walk show this commit under `ps`?  The question `simplify`
+  ## answers below, asked of one commit with no walk around it -- which is
+  ## what `show <commit> -- <path>` needs: git still prunes by pathspec under
+  ## `--no-walk`, so a commit that leaves the paths alone is not shown at all,
+  ## header included.  A merge is shown only if it differs from every parent.
+  if ps.isEmpty: return true
+  if c.parents.len == 0: return repo.anyMatchingUnder(c.tree, "", ps)
+  for p in c.parents:
+    let pt = repo.peelTo(p, otTree).oid
+    if not repo.treesDiffer(c.tree, pt, ps): return false
+  true
+
 # ---------------------------------------------------------------------------
 # The walk
 # ---------------------------------------------------------------------------

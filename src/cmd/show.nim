@@ -1,7 +1,8 @@
 ## `show` -- display objects.
 ##
 ## In scope (docs/08): `<object>…`, defaulting to HEAD, plus the pretty and
-## date options `log` takes.
+## date options `log` takes, and a pathspec after them that limits each
+## commit's diff.
 ##
 ## `show` is four commands wearing one name, chosen by the type of what it is
 ## given:
@@ -22,7 +23,7 @@
 
 import std/strutils
 import ../cli, ../commitobj, ../diffcore, ../ident, ../pathspec, ../pretty,
-       ../repository, ../revision, ../util
+       ../repository, ../revision, ../revwalk, ../util
 
 
 proc showTree(repo: Repository, name: string, tree: Oid) =
@@ -55,7 +56,7 @@ proc showTag(repo: Repository, o: Oid, obj: GitObject, opts: PrettyOpts) =
   if blank >= 0: stdout.write obj.data[blank + 2 .. ^1]
 
 const
-  synopsis = "[<options>] [<object>…]"
+  synopsis = "[<options>] [<object>…] [[--] <path>…]"
   options = [
     opt("--oneline", help = "one line per commit: abbreviated ID and subject"),
     opt("--abbrev-commit|--no-abbrev-commit", okRefused,
@@ -73,7 +74,8 @@ proc cmdShow*(c: Ctx, args: seq[string]): int =
   ## Entry point: parse, then show each object by type -- a commit with
   ## its diff, a tag with what it points at, a tree's entries, a blob's
   ## bytes.
-  let p = parse(@options & @diffOptions, args, "show", synopsis)
+  let p = parse(@options & @diffOptions, args, "show", synopsis,
+                abbrev = false)
   var opts = PrettyOpts(kind: pkMedium, now: dateNow())
   var dopts = defaultDiffOpts()
   dopts.color = isTty()   # git's `color.ui=auto`; `--color`/`--no-color` below can override
@@ -87,7 +89,20 @@ proc cmdShow*(c: Ctx, args: seq[string]): int =
     of "decorate": opts.decorate = true
     of "format": parsePretty(v, opts)
     else: discard
-  var names = p.args
+  let repo = c.repo
+  # Objects, then paths, by `log`'s rule (`revision.nim:addRevisionArg`):
+  # everything before a `--` is an object, and without one the first argument
+  # that names nothing but is a file in the working tree starts the paths.
+  # A commit that leaves the paths alone is not shown at all
+  # (`revwalk.nim:changesPaths`); one that is shown has its diff limited to
+  # them.
+  var names, specs: seq[string]
+  for i, a in p.args:
+    if specs.len > 0 or (p.dashDashAt >= 0 and i >= p.dashDashAt): specs.add a
+    elif p.dashDashAt >= 0 or repo.tryResolveRev(a).ok: names.add a
+    else:
+      failAmbiguous(repo, a)
+      specs.add a
   if names.len == 0: names.add headRef
   # `show` patches by default; `log` does not.  That single difference is the
   # whole of what distinguishes them once the walk is limited to one commit.
@@ -95,12 +110,11 @@ proc cmdShow*(c: Ctx, args: seq[string]): int =
   checkDiffOpts(dopts)
   opts.nulTerminate = dopts.nulTerminate
 
-  let repo = c.repo
   opts.abbrev = if abbrevLen > 0: abbrevLen else: repo.autoAbbrev
   # git has one `--abbrev`, shared by the commit header and the diff's `index`
   # line, so the value has to reach both option sets.
   if abbrevLen > 0: dopts.abbrev = abbrevLen
-  let ps = parsePathspec(@[], repo.prefix)
+  let ps = parsePathspec(specs, repo.prefix)
 
   proc withDiff(o: Oid, commit: Commit): string =
     ## A commit's text followed by its diff against its first parent (none
@@ -131,8 +145,10 @@ proc cmdShow*(c: Ctx, args: seq[string]): int =
         # git puts a blank line before every commit but the first shown
         # (`log-tree.c`, the `shown_one` newline), which is also what separates
         # a tag from the commit it names.
+        let commit = parseCommit(obj.data)
+        if not repo.changesPaths(commit, ps): break
         if shownOne: stdout.write entrySeparator(opts.kind, dopts.nulTerminate)
-        stdout.write withDiff(o, parseCommit(obj.data))
+        stdout.write withDiff(o, commit)
       of otTag:
         # A tag is separated from whatever preceded it by a bare newline
         # whatever the format is -- `builtin/log.c` prints it directly rather

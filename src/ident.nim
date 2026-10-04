@@ -66,7 +66,8 @@ proc parseDate*(s: string): tuple[when0: int64, tzOffset: int] =
   ## * git's internal form, `<epoch> <±hhmm>` -- what git itself writes, and
   ##   what a script that wants a reproducible commit passes in.
   ## * ISO 8601, `2026-09-01T12:00:00±hh:mm` (a space instead of `T`, and a
-  ##   `Z` instead of an offset, both work).
+  ##   `Z` instead of an offset, both work; the seconds and the zone may be
+  ##   left off).
   let t = s.strip()
   failIf(t.len == 0, "empty date")
 
@@ -86,8 +87,11 @@ proc parseDate*(s: string): tuple[when0: int64, tzOffset: int] =
   # `--since=` path folded into it and must not lose a spelling git takes.
   if iso.len > 5 and iso[^5] in {'+', '-'} and iso[^4 .. ^1].allCharsInSet(Digits):
     iso = iso[0 .. ^3] & ":" & iso[^2 .. ^1]
+  # The seconds are optional in ISO 8601, and `2026-09-29T12:00` is how a
+  # person types a time of day.
   for fmt in ["yyyy-MM-dd'T'HH:mm:sszzz", "yyyy-MM-dd'T'HH:mm:ss'.'fffzzz",
-              "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd"]:
+              "yyyy-MM-dd'T'HH:mmzzz", "yyyy-MM-dd'T'HH:mm:ss",
+              "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd"]:
     try:
       let dt = parse(iso, fmt)
       return (dt.toTime().toUnix(), -(dt.utcOffset div 60))

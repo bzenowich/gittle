@@ -92,13 +92,53 @@ func ereQuote(s: string): string =
              '|', '\\'}: result.add '\\'
     result.add c
 
-proc compileRegex*(pattern: string, icase = false, fixed = false): Regex =
+func breOperator(pattern: string): string =
+  ## The first backslashed operator in `pattern` -- `\|`, `\+`, `\?`, `\(`,
+  ## `\)`, `\{`, `\}` -- or "" if there is none.
+  ##
+  ## These are the one place where git's default and gittle's dialect read the
+  ## same pattern two ways *without an error*.  git's default is BRE with the
+  ## GNU extensions, where `a\|b` is an alternation; gittle's is always ERE
+  ## (plan.md §6.4), where it is a literal `|`.  So `--grep='a\|b'` matches
+  ## nothing in gittle and something in git, and an empty answer passes for
+  ## an answer.  Inside a bracket expression a backslash is an ordinary
+  ## character in both dialects, so `[\|]` is skipped over.
+  var i = 0
+  while i < pattern.len:
+    case pattern[i]
+    of '\\':
+      if i + 1 < pattern.len and pattern[i + 1] in {'|', '+', '?', '(', ')', '{', '}'}:
+        return pattern[i .. i + 1]
+      i += 2
+    of '[':
+      # `]` straight after `[` or `[^` is a member, not the end.
+      inc i
+      if i < pattern.len and pattern[i] == '^': inc i
+      if i < pattern.len and pattern[i] == ']': inc i
+      while i < pattern.len and pattern[i] != ']': inc i
+      inc i
+    else: inc i
+  ""
+
+proc compileRegex*(pattern: string, icase = false, fixed = false,
+                   extended = false): Regex =
   ## Compile, or fail with libc's own message.
   ##
   ## The message text is not paraphrased: `regerror` produces exactly the
   ## string git prints after its `-e option, '<pat>': ` prefix, because git
   ## calls the same function on the same libc.  Rewording it would be a
   ## divergence invented for no reason.
+  ##
+  ## `extended` says the user asked for ERE with `-E`, as git would read it
+  ## too.  Without it git would have read the pattern as BRE, and a pattern
+  ## whose meaning differs between the two is refused (`breOperator`).
+  if not fixed and not extended:
+    let op = breOperator(pattern)
+    if op.len > 0:
+      fail("'" & op & "' in '" & pattern & "' is a basic-regexp operator, " &
+           "and gittle's patterns are extended (plan.md §6.4): write it " &
+           "without the backslash and pass -E, or use '[" & op[1] &
+           "]' for the literal character")
   result = Regex()
   var flags = REG_EXTENDED or REG_NEWLINE
   if icase: flags = flags or REG_ICASE

@@ -46,7 +46,8 @@ proc cmdRevList*(c: Ctx, args: seq[string]): int =
     stderr.write usage("rev-list", synopsis, @options & @walkOptions) & "\n"
     return 129
   let repo = c.repo
-  let p = parse(@options & @walkOptions, args, "rev-list", synopsis, numeric = true)
+  let p = parse(@options & @walkOptions, args, "rev-list", synopsis,
+                numeric = true, abbrev = false)
   let w = newRevWalk(repo)
   var ri = initRevInput()
   var opts = PrettyOpts(now: dateNow())

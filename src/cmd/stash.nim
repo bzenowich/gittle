@@ -77,10 +77,12 @@ proc resolveStash(repo: Repository, name: string): tuple[oid: Oid, idx: int] =
   ## and every index shifts when one is dropped.
   let log = repo.refs.readReflog(stashRef)
   if log.len == 0:
-    # An empty stack is a result, not a broken repository, so git's status
-    # here is 1 rather than the 128 a fatal would give.
+    # The message is git's, without the `fatal:` a `fail` would add.  The
+    # status is 128 since git 786fc39046 ("stash: reserve exit status 1 for
+    # conflicts", `builtin/stash.c:cmd_stash`): 1 now means only that an
+    # apply or pop stopped on conflicts, so a script can tell the two apart.
     stderr.write "No stash entries found.\n"
-    exitWith(1)
+    exitWith(128)
   if name.len == 0: return (log[^1].newOid, 0)
   result.oid = repo.resolveRevish(name)
   result.idx = -1

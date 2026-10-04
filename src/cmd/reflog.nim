@@ -34,7 +34,8 @@ const
 proc cmdReflog*(c: Ctx, args: seq[string]): int =
   ## Only `show` is implemented; `expire`, `delete`, `drop`, `exists` and
   ## `write` are out of scope (docs/11).
-  let o = parse(options, args, "reflog", synopsis, numeric = true)
+  let o = parse(options, args, "reflog", synopsis, numeric = true,
+                abbrev = false)
   var rest: seq[string]
   for a in o.args:
     if a in ["expire", "delete", "drop", "exists", "write", "list"]:

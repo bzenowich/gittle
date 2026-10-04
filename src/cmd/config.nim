@@ -21,6 +21,16 @@
 ## `get` exits 1 when the key is not set -- that is the whole point of the
 ## command in a shell script -- and `unset` exits 5 when it refuses to guess
 ## which of several values to remove.  Both match git.
+##
+## ## The older spelling
+##
+## git before 2.46 had no subcommands: `config <key>` read, `config <key>
+## <value>` wrote, and `--get`, `--get-all`, `-l`, `--unset` and
+## `--unset-all` were the verbs (`builtin/config.c:cmd_config_actions`).
+## Every script, and the habits of everyone who used git before then, are in
+## that spelling, and git still takes it.  Each form is one of the four
+## subcommands under another name, so it is translated here and goes no
+## further.  A key always has a dot in it, so `config list` cannot be a key.
 
 import std/[os, strutils]
 import ../cli, ../config, ../repository, ../util
@@ -55,6 +65,10 @@ const
     opt("--global", help = "the user's file"),
     opt("-f|--file", okValue, arg = "<file>", help = "a named file"),
     opt("--all", help = "every value of a multi-valued key"),
+    # The pre-2.46 verbs (see the module comment).  No help: the usage text
+    # teaches the subcommands.
+    opt("-l|--list"), opt("--get"), opt("--get-all"), opt("--unset"),
+    opt("--unset-all"),
   ]
 
 proc cmdConfig*(c: Ctx, args: seq[string]): int =
@@ -68,8 +82,21 @@ proc cmdConfig*(c: Ctx, args: seq[string]): int =
     of "global": scope = scGlobal
     of "file": (scope = scFile; file = v)
     else: discard
-  let all = o.has "all"
-  let rest = o.args
+  var all = o.has "all"
+  var rest = o.args
+  # The older spelling, translated into the subcommand it means.
+  var legacy = ""
+  for (k, v) in o.occurrences:
+    case k
+    of "list": legacy = "list"
+    of "get": legacy = "get"
+    of "get-all": (legacy = "get"; all = true)
+    of "unset": legacy = "unset"
+    of "unset-all": (legacy = "unset"; all = true)
+    else: discard
+  if legacy.len > 0: rest.insert(legacy, 0)
+  elif rest.len in 1 .. 2 and rest[0] notin ["list", "get", "set", "unset"]:
+    rest.insert(if rest.len == 1: "get" else: "set", 0)
   failIf(rest.len == 0, o.use)
   let sub = rest[0]
   let rem = rest[1 .. ^1]
@@ -101,7 +128,12 @@ proc cmdConfig*(c: Ctx, args: seq[string]): int =
 
   of "set":
     failIf(rem.len != 2, o.use)
-    setConfigValue(writeTarget(c, scope, file), rem[0], rem[1])
+    try:
+      setConfigValue(writeTarget(c, scope, file), rem[0], rem[1])
+    except GittleError as e:
+      # The same exit 5 as `unset` below, for the same refusal to guess.
+      stderr.write "warning: " & e.msg & "\n"
+      return 5
     return 0
 
   of "unset":

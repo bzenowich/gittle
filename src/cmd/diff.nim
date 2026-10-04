@@ -42,7 +42,8 @@ const
 proc cmdDiff*(c: Ctx, args: seq[string]): int =
   ## Entry point: parse, work out which two of the three things (a tree,
   ## the index, the working tree) are being compared, and render.
-  let p = parse(@options & @diffOptions, args, "diff", synopsis)
+  let p = parse(@options & @diffOptions, args, "diff", synopsis,
+                abbrev = false)
   var o = defaultDiffOpts()
   o.color = isTty()   # git's `color.ui=auto`; `--color`/`--no-color` below can override
   applyDiffOpts(p, o)

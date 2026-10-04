@@ -39,13 +39,21 @@
 ## | `-u`, `-uno` on an optional-value option | the attached spelling only; the next word is never taken |
 ## | `-5`, when the command allows it | the key `n` with value `5` (`log -5`) |
 ## | `--` | the end of the options; everything after is positional |
+## | `--untr=all` | a unique prefix of a long option, unless the command opts out |
 ## | `-` | positional: a file name meaning standard input |
 ## | `-h`, `--help` | the generated usage, exit 0 -- unless the table claims `-h` for itself (`grep -h`) |
 ##
-## What is *not* here: unambiguous abbreviation of long options (`--cach`),
-## which git accepts and nothing in the tool-call logs ever typed, and an
-## automatic `--no-` form -- a command that takes a negation declares it as a
-## row, because where the negation lands is command-specific.
+## **Abbreviation is git's, and so is where it stops.**  parse-options takes
+## any unique prefix of a long option (`status --untr=all`,
+## `parse-options.c:parse_long_opt`), and so does every gittle command by
+## default.  `log`, `show`, `diff`, `rev-list` and `reflog` do not: git reads
+## their options in `revision.c` and `diff.c`, by exact name, and refuses
+## `log --onel` -- so they pass `abbrev = false` and refuse it too.  A prefix
+## of two rows' names is refused as ambiguous, naming both, as git does.
+##
+## What is *not* here: an automatic `--no-` form -- a command that takes a
+## negation declares it as a row, because where the negation lands is
+## command-specific.
 ##
 ## Two things the shape of `Opts` is chosen for.  Occurrences are kept **in
 ## order**, because a few option families are order-sensitive (`diff -s
@@ -165,11 +173,12 @@ proc usage*(cmd, synopsis: string, spec: openArray[Opt]): string =
     result.add "\n   " & left & spaces(max(1, 26 - left.len)) & o.help
 
 proc parse*(spec: openArray[Opt], argv: openArray[string], cmd, synopsis: string,
-            numeric = false): Opts =
+            numeric = false, abbrev = true): Opts =
   ## Read `argv` against the table.  `numeric` admits `-<digits>` as the key
   ## `n`, which `log` and `rev-list` take and nothing else does -- a command
   ## that allows it cannot bundle short options that are digits, which none
-  ## are.
+  ## are.  `abbrev` admits a unique prefix of a long option (the module
+  ## comment says which commands turn it off).
   let use = usage(cmd, synopsis, spec)
   result.use = use
   let table = @spec   # a closure cannot capture an openArray
@@ -178,6 +187,20 @@ proc parse*(spec: openArray[Opt], argv: openArray[string], cmd, synopsis: string
     for i, o in table:
       if name in o.names: return i
     -1
+  proc findPrefix(name: string): int =
+    ## The row a long option's unique abbreviation belongs to, or -1.  Two
+    ## spellings on one row (`--pretty|--format`) are not an ambiguity.
+    result = -1
+    if not abbrev: return
+    var first = ""
+    for i, o in table:
+      for n in o.names:
+        if n.startsWith("--") and n.startsWith(name):
+          if result >= 0 and result != i:
+            fail("ambiguous option: " & name & " (could be " & first &
+                 " or " & n & ")")
+          if result < 0: first = n
+          result = i
   proc record(o: var Opts, i: int, name: string, value = "") =
     ## Note one occurrence -- or refuse it, when the row says the option is
     ## out of scope.
@@ -207,7 +230,8 @@ proc parse*(spec: openArray[Opt], argv: openArray[string], cmd, synopsis: string
       # A long option, with or without `=value`.
       let eq = a.find('=')
       let name = if eq > 0: a[0 ..< eq] else: a
-      let k = find(name)
+      var k = find(name)
+      if k < 0: k = findPrefix(name)
       failIf(k < 0, "unknown option '" & name & "'\n" & use)
       case table[k].kind
       of okValue:

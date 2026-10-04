@@ -115,6 +115,17 @@ const globCases = [
   ("*.c", "foo.c", true, true),
   ("*.c", "d/foo.c", false, true),
   ("[", "[", false, false),           # an unterminated class matches nothing
+  # `**` as a whole component, and `**/` matching zero directories
+  ("**/x", "x", true, false),
+  ("**/x", "a/b/x", true, true),
+  ("**/r/**/*.pdf", "r/d/x.pdf", true, false),
+  ("**/r/**/*.pdf", "r/x.pdf", true, false),
+  ("a/**/b", "a/b", true, false),
+  ("a/**/b", "a/x/y/b", true, true),
+  ("a**b", "a/b", false, true),       # not a whole component: a plain `*`
+  ("a**b", "axb", true, true),
+  ("**b", "a/b", false, true),
+  ("a/**", "a/", true, true),
 ]
 
 proc testGlob() =

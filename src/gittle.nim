@@ -26,7 +26,7 @@ import cmd/stash as cmdstash
 import cmd/diff as cmddiff
 import cmd/status as cmdstatus
 import cmd/grep as cmdgrep
-import cmd/clone, cmd/fetch
+import cmd/clone, cmd/fetch, cmd/lsremote
 import cmd/push as cmdpush, cmd/remote as cmdremote
 import cmd/pull as cmdpull
 import cmd/checkignore, cmd/rm as cmdrm, cmd/mv as cmdmv
@@ -43,7 +43,7 @@ proc usageText(): string
 type Command = tuple[name: string, run: proc (c: Ctx, args: seq[string]): int,
                      summary: string]
 
-const commands: array[46, Command] = [
+const commands: array[47, Command] = [
   ("add", cmdAdd, "stage content into the index"),
   ("branch", cmdBranch, "list, create, rename and delete branches"),
   ("cat-file", cmdCatFile, "inspect objects"),
@@ -63,6 +63,7 @@ const commands: array[46, Command] = [
   ("init", cmdInit, "create a repository"),
   ("log", cmdLog, "show commit history"),
   ("ls-files", cmdLsFiles, "list index and working-tree files"),
+  ("ls-remote", cmdLsRemote, "list the refs a remote advertises"),
   ("ls-tree", cmdLsTree, "list a tree object's entries"),
   ("merge", cmdmerge.cmdMerge, "join another history into this one"),
   ("merge-base", cmdMergeBase, "find the common ancestor of two commits"),
