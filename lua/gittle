@@ -1,0 +1,12 @@
+#!/usr/bin/env luajit
+-- The launcher: find the sources beside this file (through any symlink, so a
+-- `git` or `git-log` link elsewhere on PATH still works) and run main.
+local self = arg[0]
+local dir = self:match("^(.*)/[^/]*$") or "."
+local ffi = require "ffi"
+ffi.cdef "char *realpath(const char *path, char *resolved);"
+local buf = ffi.new("char[4097]")
+local real = ffi.C.realpath(self, buf)
+if real ~= nil then dir = ffi.string(real):match("^(.*)/[^/]*$") end
+package.path = dir .. "/src/?.lua;" .. package.path
+return require("gittle").main(arg[0], arg)

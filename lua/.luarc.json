@@ -1,0 +1,11 @@
+{
+  "$schema": "https://raw.githubusercontent.com/LuaLS/vscode-lua/master/setting/schema.json",
+  "runtime.version": "LuaJIT",
+  "runtime.path": ["src/?.lua"],
+  "workspace.library": [],
+  "workspace.checkThirdParty": false,
+  "diagnostics.globals": [],
+  "diagnostics.disable": ["unused-local"],
+  "type.weakNilCheck": true,
+  "type.weakUnionCheck": true
+}
