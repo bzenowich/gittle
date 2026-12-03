@@ -67,6 +67,7 @@ const
     opt("--abbrev", okValue, arg = "<n>", help = "abbreviate object IDs to <n> digits"),
     opt("--date", okValue, arg = "<format>", help = "the date format"),
     opt("--pretty|--format", okOptValue, key = "format", arg = "[=<format>]",
+        noValue = "medium",
         help = "the commit format: oneline, medium, full, fuller, raw, format:<fmt>"),
   ]
 
@@ -84,7 +85,7 @@ proc cmdShow*(c: Ctx, args: seq[string]): int =
   for (k, v) in p.occurrences:
     case k
     of "oneline": (opts.kind = pkOneline; opts.abbrevCommit = true)
-    of "abbrev": abbrevLen = parseInt(v)
+    of "abbrev": abbrevLen = abbrevArg(v)
     of "date": opts.dateMode = parseDateMode(v)
     of "decorate": opts.decorate = true
     of "format": parsePretty(v, opts)
@@ -126,7 +127,7 @@ proc cmdShow*(c: Ctx, args: seq[string]): int =
               else: nullOid
     let d = renderDiff(repo, pairsTreeTree(repo, old, commit.tree, ps), dopts)
     if not d.changed: return
-    if opts.kind != pkOneline:
+    if opts.kind != pkOneline and not opts.emptyFormat:
       if dfStat in dopts.formats and dfPatch in dopts.formats: result.add "---"
       result.add "\n"
     result.add d.text

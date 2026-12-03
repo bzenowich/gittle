@@ -5,7 +5,7 @@
 ## `section.subsection.variable`, which is exactly the name `git config` takes.
 ## Not supported: `include.path` / `includeIf` (v1 has no use for them).
 
-import std/[strutils, os]
+import std/[strutils, os, sequtils]
 import util
 
 type
@@ -32,7 +32,9 @@ func isNameChar(c: char): bool =
 # sees and the editor does not is a `config set` that silently adds a duplicate.
 
 type
-  LineKind = enum lkOther, lkSection, lkVariable
+  LineKind = enum
+    lkOther, lkSection, lkVariable,
+    lkContinuation  ## a line a backslash-continued value runs onto
 
   ScannedLine = object
     kind: LineKind
@@ -44,6 +46,11 @@ type
     indent: string      ## whatever whitespace the author used
     keyText: string     ## the name exactly as written, so an edit can keep it
     valueAt: int        ## where the value starts, or -1 for an implicit true
+    value: string       ## for lkVariable with a value, the value parsed
+    lastLine: int       ## the last line the variable occupies (continuations)
+
+proc parseValue(lines: openArray[string], lineNo, start: int, path: string,
+                lastLine: var int): string
 
 proc scanLines(lines: openArray[string], path: string): seq[ScannedLine] =
   ## Classify every line -- section header, variable, or other -- and carry
@@ -51,9 +58,17 @@ proc scanLines(lines: openArray[string], path: string): seq[ScannedLine] =
   var section = ""
   var subsection = ""
   var hasSub = false
+  var continuedTo = -1  # a value continues onto lines up to here
   for lineNo, line in lines.pairs:
     var sl = ScannedLine(kind: lkOther, section: section,
-                         subsection: subsection, hasSub: hasSub, valueAt: -1)
+                         subsection: subsection, hasSub: hasSub, valueAt: -1,
+                         lastLine: lineNo)
+    # A continuation line is part of the value above it, whatever it looks
+    # like -- `two` after `x = one \` is not a variable named `two`.
+    if lineNo <= continuedTo:
+      sl.kind = lkContinuation
+      result.add sl
+      continue
     var i = 0
     while i < line.len and line[i] in {' ', '\t'}: inc i
 
@@ -80,7 +95,8 @@ proc scanLines(lines: openArray[string], path: string): seq[ScannedLine] =
         failIf(i >= line.len or line[i] != ']',
                path & ":" & $(lineNo + 1) & ": bad section header")
         sl = ScannedLine(kind: lkSection, section: section,
-                         subsection: subsection, hasSub: hasSub, valueAt: -1)
+                         subsection: subsection, hasSub: hasSub, valueAt: -1,
+                         lastLine: lineNo)
       else:
         let nameStart = i
         while i < line.len and isNameChar(line[i]): inc i
@@ -95,8 +111,9 @@ proc scanLines(lines: openArray[string], path: string): seq[ScannedLine] =
             failIf(line[i] != '=',
                    path & ":" & $(lineNo + 1) & ": bad config line")
             inc i
-            while i < line.len and line[i] in {' ', '\t'}: inc i
             sl.valueAt = i
+            sl.value = parseValue(lines, lineNo, i, path, sl.lastLine)
+            continuedTo = sl.lastLine
     result.add sl
 
 func fullSection(sl: ScannedLine): string =
@@ -107,72 +124,76 @@ func fullSection(sl: ScannedLine): string =
 # Reading
 # ---------------------------------------------------------------------------
 
-proc parseValue(line: string, start: int, path: string, lineNo: int,
-                more: var bool): string =
-  ## Read a value starting at `start`.
+proc parseValue(lines: openArray[string], lineNo, start: int, path: string,
+                lastLine: var int): string =
+  ## Read the value that starts on line `lineNo` just after its `=`, and set
+  ## `lastLine` to the line it ends on.
   ##
-  ## Quoting protects leading and trailing whitespace and the comment
-  ## characters; a backslash at end of line continues onto the next, which
-  ## `more` reports.
+  ## A transcription of `config.c:parse_value`, whose rules are all in how
+  ## it treats one character at a time, so the port keeps its shape:
+  ## whitespace outside quotes is dropped before the value starts and
+  ## trimmed after it ends, but kept in between; `#` or `;` outside quotes
+  ## starts a comment that runs to the end of the line (a backslash there
+  ## continues nothing); a backslash at the end of a line joins the next
+  ## one, whose leading whitespace is kept if the value has begun; and a
+  ## quote may stay open across such a join, but not across a plain newline.
+  var quote, comment = false
+  var trimLen = 0  # where trailing whitespace began, 0 for none
+  var n = lineNo
   var i = start
-  var quoted = false
-  var lastNonSpace = -1
-  while i < line.len:
-    let c = line[i]
-    if c == '"':
-      quoted = not quoted
-      inc i
-      lastNonSpace = result.len
+  while true:
+    if i >= lines[n].len:  # the newline
+      failIf(quote, path & ":" & $(n + 1) & ": unterminated quote")
+      if trimLen > 0: result.setLen(trimLen)
+      lastLine = n
+      return
+    var c = lines[n][i]
+    inc i
+    if comment: continue
+    if c in {' ', '\t', '\r'} and not quote:
+      if trimLen == 0: trimLen = result.len
+      if result.len > 0: result.add c
       continue
-    if not quoted and (c == '#' or c == ';'):
-      break
+    if not quote and c in {'#', ';'}:
+      comment = true
+      continue
+    trimLen = 0
     if c == '\\':
-      inc i
-      if i >= line.len:
-        more = true
-        break
-      let e = line[i]
+      if i >= lines[n].len:  # backslash-newline: carry on with the next line
+        if n + 1 >= lines.len:  # ...unless there is none (end of file)
+          lastLine = n
+          return
+        inc n
+        i = 0
+        continue
+      let e = lines[n][i]
       inc i
       case e
-      of 'n': result.add '\n'
-      of 't': result.add '\t'
-      of 'b': result.add '\b'
-      of '\\': result.add '\\'
-      of '"': result.add '"'
-      else: fail(path & ":" & $lineNo & ": bad escape '\\" & e & "'")
-      lastNonSpace = result.len
+      of 'n': c = '\n'
+      of 't': c = '\t'
+      of 'b': c = '\b'
+      of '\\', '"': c = e
+      else: fail(path & ":" & $(n + 1) & ": bad escape '\\" & e & "'")
+      result.add c
+      continue
+    if c == '"':
+      quote = not quote
       continue
     result.add c
-    if quoted or c notin {' ', '\t'}: lastNonSpace = result.len
-    inc i
-  failIf(quoted, path & ":" & $lineNo & ": unterminated quote")
-  result.setLen(max(lastNonSpace, 0))
 
 proc parseConfig*(text, path: string): Config =
-  ## The whole parse: `scanLines`, then each variable line into an entry,
-  ## with continuation lines joined.
-  let lines = text.splitLines
-  let scanned = scanLines(lines, path)
-  var i = 0
-  while i < lines.len:
-    let sl = scanned[i]
-    if sl.kind != lkVariable:
-      inc i
-      continue
+  ## The whole parse: `scanLines`, which has already read each value
+  ## (continuation lines joined), then each variable line into an entry.
+  let scanned = scanLines(text.splitLines, path)
+  for i, sl in scanned:
+    if sl.kind != lkVariable: continue
     failIf(sl.section.len == 0,
            path & ":" & $(i + 1) & ": variable outside a section")
     let key = fullSection(sl) & "." & sl.name
     if sl.valueAt < 0:
       result.entries.add ConfigEntry(key: key, value: "true", isBool: true)
     else:
-      var more = false
-      var v = parseValue(lines[i], sl.valueAt, path, i + 1, more)
-      while more and i + 1 < lines.len:
-        inc i
-        more = false
-        v.add parseValue(lines[i], 0, path, i + 1, more)
-      result.entries.add ConfigEntry(key: key, value: v)
-    inc i
+      result.entries.add ConfigEntry(key: key, value: sl.value)
 
 proc globalConfigPath*(): string =
   ## The user's own configuration file.
@@ -342,8 +363,10 @@ proc setConfigValue*(path, key, value: string) =
   # multiple values with a single value") -- as `unsetConfigValue` does below.
   failIf(matches > 1, key & " has multiple values")
   if lastMatch >= 0:
-    lines[lastMatch] = scanned[lastMatch].indent & scanned[lastMatch].keyText &
-                       " = " & quoteValue(value)
+    # The new value replaces the old one's continuation lines too.
+    let sl = scanned[lastMatch]
+    lines[lastMatch] = sl.indent & sl.keyText & " = " & quoteValue(value)
+    if sl.lastLine > lastMatch: lines.delete(lastMatch + 1 .. sl.lastLine)
   elif sectionEnd >= 0:
     lines.insert("\t" & k.name & " = " & quoteValue(value), sectionEnd + 1)
   else:
@@ -374,7 +397,7 @@ proc unsetConfigValue*(path, key: string, all: bool): int =
          key & " has multiple values")
 
   for i in countdown(matches.high, 0):
-    lines.delete(matches[i])
+    lines.delete(matches[i] .. scanned[matches[i]].lastLine)
 
   # Removing the last variable in a section removes the section header too.
   # git does this, and leaving a bare `[new]` behind would be more than

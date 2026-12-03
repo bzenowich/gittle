@@ -82,6 +82,7 @@ type
   MergeResult* = object
     paths*: seq[Merged]          ## sorted by path
     conflicts*: int
+    refused*: bool               ## not applied: it would have destroyed work
 
 # Is there a path on this side at all?  A mode of zero is the absence.
 func exists(v: Version): bool = v.mode != 0
@@ -257,24 +258,34 @@ proc mergeTrees*(repo: Repository, base, ours, theirs: TreeMap,
     if not m.clean: inc result.conflicts
   sort(result.paths, proc (a, b: Merged): int = cmp(a.path, b.path))
 
-proc applyMerge*(repo: Repository, idx: Index, res: MergeResult) =
+proc applyMerge*(repo: Repository, idx: Index, res: MergeResult,
+                 ours: TreeMap) =
   ## Write the decision into the index and the working tree.
   ##
-  ## A path the merge did not change is left strictly alone -- not rewritten
-  ## with identical bytes -- because rewriting it would reset its stat data and
-  ## make the next `status` read the whole file back to discover nothing had
-  ## happened.
+  ## A path the merge leaves at *ours* is left strictly alone, in the index
+  ## and in the working tree.  Not "rewritten unless it already matches": the
+  ## working copy of a path the merge never touched may hold the user's
+  ## uncommitted edit, and git keeps it -- `unpack-trees.c:threeway_merge`
+  ## keeps the index entry, and with it the working file, whenever the result
+  ## is the current entry.  The caller has already made sure the index *is*
+  ## ours (`stagedChanges`), or chose ours to be the index, so the entry needs
+  ## no rewriting either.  Leaving it also leaves its stat data, so the next
+  ## `status` does not read the file back to discover nothing happened.
   # Every path a directory/file conflict moved aside is removed *first*, in a
   # pass of its own.  `a` sorts before `a/b`, so doing it inside the main loop
   # would try to create the directory `a` while the file `a` was still there.
+  # Only when the file is *ours*, so in the working tree: when it is theirs,
+  # the path on disk is our directory, which stays.
   for m in res.paths:
-    if m.origPath.len > 0:
-      repo.removeWorkingPath(m.origPath)
+    if m.origPath.len > 0 and idx.isTracked(m.origPath):
+      repo.removeWorkingPath(m.origPath, idx.isGitlink(m.origPath))
       discard idx.removePath(m.origPath)
 
   for m in res.paths:
+    if m.clean and m.origPath.len == 0 and m.version == ours.getOrDefault(m.path):
+      continue
     if not m.version.exists:
-      repo.removeWorkingPath(m.path)
+      repo.removeWorkingPath(m.path, idx.isGitlink(m.path))
       discard idx.removePath(m.path)
       continue
 

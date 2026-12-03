@@ -157,7 +157,19 @@ proc replay(c: Ctx, todo: seq[Oid], k: Kind, recordOrigin, noCommit, signoff,
     let theirLabel = if k == pkCherry: label else: "parent of " & label
 
     let msg = repo.pickMessage(k, cm, pick, recordOrigin)
-    let res = repo.applyThreeWay(idx, baseTree, theirTree, theirLabel, k.verb)
+    # The todo list is saved before each pick, as git saves it
+    # (`sequencer.c:pick_commits`), so that a sequence refused at any step
+    # can still be `--abort`ed or `--quit`.
+    if seq0:
+      repo.writeTodo(k, todo, i)
+      repo.writeState(sequencerDir / "abort-safety", $head.oid & "\n")
+    # Staged changes refuse a pick that would commit; `-n` merges into the
+    # index instead and keeps them.
+    if not noCommit and repo.refuseDirtyIndex(idx, k.verb):
+      fail(k.verb & " failed")
+    let res = repo.applyThreeWay(idx, baseTree, theirTree, theirLabel,
+                                 ontoIndex = noCommit)
+    if res.refused: fail(k.verb & " failed")
     reportMerge(res)
     idx.writeIndex()
 
@@ -172,9 +184,6 @@ proc replay(c: Ctx, todo: seq[Oid], k: Kind, recordOrigin, noCommit, signoff,
       if res.conflicts > 0 or (k == pkRevert and noCommit):
         repo.writeState(k.headFile, $pick & "\n")
       repo.writeState("MERGE_MSG", msg & res.conflictComments)
-      if seq0:
-        repo.writeTodo(k, todo, i)
-        repo.writeState(sequencerDir / "abort-safety", $head.oid & "\n")
       if res.conflicts == 0: return 0        # `-n`: applied, not committed
       repo.reportStopped(k, pick, subject(cm.message))
       return 1

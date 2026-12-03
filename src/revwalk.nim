@@ -64,6 +64,7 @@ type
     wfSeen           ## has been queued, so it is never queued twice
     wfUninteresting  ## excluded: this commit and its ancestors are not wanted
     wfLeft           ## reached from the left side of an `A...B`
+    wfAdded          ## its parents have been queued (`revision.c:ADDED`)
 
   RevOrder* = enum
     ## `--topo-order` and `--date-order` are one algorithm -- Kahn's, over the
@@ -101,6 +102,7 @@ type
     paths*: Pathspec
     limiting*: bool         ## the pathspec is non-empty, so simplification applies
     order*: RevOrder
+    limited: bool           ## something was excluded, so this is `limit_list`
     noWalk*: bool           ## show the named commits and nothing else
     noWalkSorted*: bool     ## ... in date order rather than the given order
     rewriteParents*: bool   ## `--parents`: print an ancestry that was simplified
@@ -189,7 +191,12 @@ proc start*(w: RevWalk, o: Oid, uninteresting = false, left = false) =
   ## during the walk.  `--no-walk` shows exactly these, in this order.
   if not uninteresting and o notin w.starts: w.starts.add o
   w.push(o, uninteresting, left)
-  if uninteresting: w.markUninteresting(o)
+  if uninteresting:
+    w.markUninteresting(o)
+    # An exclusion is what makes git's walk *limited*
+    # (`revision.c:handle_revision_arg_1`), which changes how `--parents`
+    # rewrites -- see `rewriteOne`.
+    w.limited = true
 
 # ---------------------------------------------------------------------------
 # The object walk
@@ -337,23 +344,96 @@ proc simplify(w: RevWalk, o: Oid): tuple[show: bool, follow: seq[Oid]] =
       # not be in the object database at all.
       result.show = w.repo.anyMatchingUnder(m.tree, "", w.paths)
     else:
-      for p in m.parents:
+      # With `--first-parent` only the first parent is compared
+      # (`revision.c:try_to_simplify_commit`), or the walk would be derailed
+      # down whichever side branch brought the paths in.
+      #
+      # git also calls a parent that is excluded, other than one named on the
+      # command line, *irrelevant* (`relevant_commit`): being the same as it
+      # does not hide the commit.  gittle does not, because its exclusion is
+      # not git's -- `markUninteresting` paints a whole ancestry at once where
+      # git paints only what it has parsed, so "is this parent excluded yet"
+      # has a different answer here, and following git's rule over gittle's
+      # flags is further from git's output than ignoring it.
+      for k, p in m.parents:
+        if k > 0 and w.firstParent: break
         if not w.repo.treesDiffer(m.tree, w.meta(p).tree, w.paths):
           result = (false, @[p])
           break
     w.simplified[o] = result
 
-proc rewriteParent(w: RevWalk, start: Oid): Oid =
+proc processParents(w: RevWalk, o: Oid) =
+  ## Queue an interesting commit's simplified parents, once
+  ## (`revision.c:process_parents`, which the `ADDED` flag makes idempotent).
+  ## The walk calls it on every commit it pops; `rewriteOne` calls it ahead
+  ## of the walk, which is why it has to be safe to call twice.
+  var f = w.flags.getOrDefault(o)
+  if wfAdded in f or wfUninteresting in f: return
+  f.incl wfAdded
+  w.flags[o] = f
+  # `--first-parent` stops the *traversal* at the first parent; it does not
+  # change what the commit is.  git leaves `commit->parents` alone
+  # (`revision.c:process_parents` merely breaks out of the loop), so a merge
+  # still prints its `Merge:` line naming both.
+  for k, p in w.simplify(o).follow:
+    if w.firstParent and k > 0: break
+    w.push(p, left = wfLeft in f)
+
+proc rewriteOne(w: RevWalk, start: Oid, process: bool): tuple[oid: Oid, keep: bool] =
   ## `--parents` under a pathspec prints an ancestry the simplification has
   ## already collapsed, so each parent has to be replaced by the nearest
   ## ancestor that *is* shown -- otherwise the printed graph names commits
-  ## that are not in the output (`revision.c:rewrite_one`).
-  result = start
+  ## that are not in the output (`revision.c:rewrite_one_1`).  A chain that
+  ## runs out at a root which never had the paths is no parent at all
+  ## (`rewrite_one_noparents`): the commit that adds a file prints none.
+  ##
+  ## `process` is git's *streaming* walk -- no exclusion, default order --
+  ## where nothing has been read ahead, so `rewrite_one_1` runs
+  ## `process_parents` on every commit along the chain and merges what that
+  ## queued into the main queue (`rewrite_one`).  It is visible in the output:
+  ## those commits enter the queue *now*, ahead of siblings with the same
+  ## date that would otherwise have come first.  A limited walk has read
+  ## everything already and only follows the chain.
+  var local = initHeapQueue[QItem]()
+  if process: swap(w.queue, local)
+  result = (start, true)
   while true:
-    if wfUninteresting in w.flags.getOrDefault(result): return
-    let (show, follow) = w.simplify(result)
-    if show or follow.len != 1: return
-    result = follow[0]
+    if process: w.processParents(result.oid)
+    if wfUninteresting in w.flags.getOrDefault(result.oid): break
+    let (show, follow) = w.simplify(result.oid)
+    if show: break
+    if follow.len == 0:
+      result.keep = false
+      break
+    result.oid = follow[0]
+  if process:
+    swap(w.queue, local)
+    # `merge_queue_into_prio_queue`: out in date order, in with new numbers.
+    while local.len > 0:
+      let it = local.pop()
+      inc w.counter
+      w.queue.push QItem(date: it.date, order: w.counter, oid: it.oid)
+
+proc rewrite(w: RevWalk, parents: seq[Oid], process: bool): seq[Oid] =
+  ## Every parent through `rewriteOne`, duplicates dropped
+  ## (`revision.c:rewrite_parents`, `remove_duplicate_parents`).
+  ##
+  ## Under `--first-parent` a later parent the walk never reached is kept as
+  ## it is.  git never parsed it -- `process_parents` stops at the first --
+  ## and `try_to_simplify_commit` cannot mark a commit with no tree loaded
+  ## TREESAME, so `rewrite_one_1` stops at once.  An accident of git's, but
+  ## it is what `log --first-parent --parents -- <path>` prints.
+  for k, p in parents:
+    let (r, keep) =
+      if w.firstParent and k > 0 and wfSeen notin w.flags.getOrDefault(p):
+        (p, true)
+      else: w.rewriteOne(p, process)
+    if keep and r notin result: result.add r
+
+func streamRewrite(w: RevWalk): bool =
+  ## Is this git's streaming walk with `--parents` under a pathspec, the one
+  ## case that rewrites while walking (`revision.c:get_revision_1`)?
+  w.rewriteParents and w.limiting and w.order == roDefault and not w.limited
 
 proc everybodyUninteresting(w: RevWalk): bool =
   ## Is nothing left in the queue that could still be shown?  The walk's
@@ -401,15 +481,8 @@ iterator rawWalk(w: RevWalk): RevEntry =
         if slop <= 0: break
       continue
 
-    let (show0, follow) = w.simplify(item.oid)
-    var show = show0
-    # `--first-parent` stops the *traversal* at the first parent; it does not
-    # change what the commit is.  git leaves `commit->parents` alone
-    # (`revision.c:process_parents` merely breaks out of the loop), so a merge
-    # still prints its `Merge:` line naming both.
-    for k, p in follow:
-      if w.firstParent and k > 0: break
-      w.push(p, left = wfLeft in f)
+    w.processParents(item.oid)
+    var (show, follow) = w.simplify(item.oid)
 
     # Every commit the walk reaches is yielded, simplified away or not, and
     # the caller drops the ones with `show` clear.  That is not tidiness: the
@@ -423,10 +496,13 @@ iterator rawWalk(w: RevWalk): RevEntry =
     # can still be old enough, so the walk carries on past it.
     if w.minAge != -1 and m.date > w.minAge: show = false
 
-    # The parents yielded are the *pruned* ones, not the rewritten ones.
-    # Rewriting happens at output, after the sort, because the topological
-    # order is computed over the real ancestry -- git rewrites in
-    # `get_revision` and sorts before it.
+    # The parents yielded are the *pruned* ones, not the rewritten ones --
+    # except on git's streaming walk, which rewrites a shown commit as it
+    # pops it, reading ahead as it goes (`rewriteOne`).  Otherwise rewriting
+    # happens at output, after the sort, because the topological order is
+    # computed over the real ancestry -- git rewrites in `get_revision` and
+    # sorts before it.
+    if show and w.streamRewrite: follow = w.rewrite(follow, process = true)
     yield RevEntry(oid: item.oid, left: wfLeft in f, show: show,
                    parents: follow)
 
@@ -475,14 +551,10 @@ proc topoSort(w: RevWalk, list: seq[RevEntry]): seq[RevEntry] =
     result.add list[index[o]]
 
 proc rewrite(w: RevWalk, e: var RevEntry) =
-  ## `--parents` under a pathspec: replace each parent by the nearest ancestor
-  ## that is shown, so the printed ancestry names only commits in the output.
-  if not (w.rewriteParents and w.limiting): return
-  var rewritten: seq[Oid]
-  for p in e.parents:
-    let r = w.rewriteParent(p)
-    if r notin rewritten: rewritten.add r
-  e.parents = rewritten
+  ## `--parents` under a pathspec, at output, for every walk but the
+  ## streaming one (which `rawWalk` has already rewritten).
+  if w.rewriteParents and w.limiting and not w.streamRewrite:
+    e.parents = w.rewrite(e.parents, process = false)
 
 iterator walk*(w: RevWalk): RevEntry =
   ## The commits, in the order asked for.

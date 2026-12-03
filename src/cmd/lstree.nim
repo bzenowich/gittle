@@ -54,7 +54,8 @@ proc cmdLsTree*(c: Ctx, args: seq[string]): int =
   # `--abbrev` with no number is resolved below, once the repo is open.
   var abbrevLen = if not o.has "abbrev": 0
                   elif o.val("abbrev").len == 0: -1
-                  else: parseInt(o.val "abbrev")
+                  else: intArg(o.val "abbrev",
+                              "option `abbrev' expects a numerical value")
   let rest = o.args
   failIf(rest.len < 1, o.use)
   let repo = c.repo

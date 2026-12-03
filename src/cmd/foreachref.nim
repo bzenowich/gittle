@@ -276,7 +276,8 @@ proc cmdForEachRef*(c: Ctx, args: seq[string]): int =
   let o = parse(options, args, "for-each-ref", "[<options>] [<pattern>…]")
   var f = RefFilter(matchAsPath: true, patterns: o.args)
   applyFilterOpts(c, o, f)
-  if o.has "count": f.count = parseInt(o.val "count")
+  if o.has "count": f.count = intArg(o.val "count",
+    "option `count' expects an integer value with an optional k/m/g suffix")
   let format = o.val("format", defaultFormat)
   for row in c.repo.collectRefs([refsPrefix], f):
     stdout.write c.repo.expandRow(row, format), "\n"

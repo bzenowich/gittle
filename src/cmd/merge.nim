@@ -210,15 +210,17 @@ proc cmdMerge*(c: Ctx, argv: seq[string]): int =
   if repo.isAncestor(ours, theirs) and ff != ffNever:
     let oldTree = repo.peelTo(ours, otTree).oid
     let newTree = repo.peelTo(theirs, otTree).oid
+    # "Updating" comes first, refused or not, and a refusal is a plain 1:
+    # a fast-forward is a checkout, no strategy ran (`builtin/merge.c`,
+    # `checkout_fast_forward` failing after the `printf`).  Not flushed, as
+    # git does not: into a pipe, the refusal on stderr lands before it.
+    if not quiet:
+      stdout.write "Updating " & repo.uniqueAbbrev(ours, repo.autoAbbrev) &
+                   ".." & repo.uniqueAbbrev(theirs, repo.autoAbbrev) & "\n"
     let plan = repo.planTwoWay(idx, repo.flatten(oldTree), repo.flatten(newTree),
                                force = false)
-    if plan.refused("merge"):
-      stderr.write "Merge with strategy ort failed.\n"
-      return 2
-    if not quiet:
-      echo "Updating " & repo.uniqueAbbrev(ours, repo.autoAbbrev) & ".." &
-           repo.uniqueAbbrev(theirs, repo.autoAbbrev)
-      echo "Fast-forward"
+    if plan.refused("merge"): return 1
+    if not quiet: echo "Fast-forward"
     repo.applyPlan(idx, plan, repo.flatten(newTree))
     idx.writeIndex()
     repo.refs.updateRef(headRef, theirs, oldOid = ours, checkOld = true,
@@ -236,10 +238,26 @@ proc cmdMerge*(c: Ctx, argv: seq[string]): int =
   # ---- the real thing
   let opts = MergeOpts(labelOurs: "HEAD", labelTheirs: target)
   let oursTree = repo.peelTo(ours, otTree).oid
+  # A three-way merge starts from an index that matches HEAD -- anything
+  # staged would be overwritten by the result or swept into the merge commit.
+  # git's paths are on one line, space-separated, and the status is the
+  # strategy's 2 (`merge-ort-wrappers.c:unclean`).  A fast-forward above has
+  # no such rule: it is a two-way checkout, which carries staged changes.
+  let staged = idx.stagedChanges(repo.flatten(oursTree))
+  if staged.len > 0:
+    stderr.write "error: Your local changes to the following files would be " &
+                 "overwritten by merge:\n  " & staged.join(" ") &
+                 "\nMerge with strategy ort failed.\n"
+    return 2
   let res = repo.mergeIntoWorkTree(idx,
     repo.flatten(repo.virtualBase(ours, theirs)),
     repo.flatten(oursTree),
-    repo.flatten(repo.peelTo(theirs, otTree).oid), opts, "merge")
+    repo.flatten(repo.peelTo(theirs, otTree).oid), opts)
+  if res.refused:
+    # git's status here is 2, not 1: the strategy was asked and could not run,
+    # which it distinguishes from a merge that ran and conflicted.
+    stderr.write "Merge with strategy ort failed.\n"
+    return 2
   reportMerge(res)
   idx.writeIndex()
 

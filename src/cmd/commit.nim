@@ -2,10 +2,11 @@
 ##
 ## In scope (docs/06): `<pathspec>…`, `-a`, `-m`, `-F`, `-e`/`--no-edit`,
 ## `-s`/`--signoff`, `--author`, `--date`, `--amend`, `--allow-empty`,
-## `-n`/`--no-verify`, `-q`, `--`.  `--verify` and `--no-signoff` were cut in
-## the second minimisation pass (docs/minimize-2.md B4): they negate flags that
-## are already off, so nothing but a script that had already said `-s` or `-n`
-## could want them, and no such script exists in either tool-call log.
+## `--allow-empty-message`, `-n`/`--no-verify`, `-q`, `--`.  `--verify` and
+## `--no-signoff` were cut in the second minimisation pass (docs/minimize-2.md
+## B4): they negate flags that are already off, so nothing but a script that
+## had already said `-s` or `-n` could want them, and no such script exists in
+## either tool-call log.
 ##
 ## ## The order of operations, and why it is that order
 ##
@@ -112,9 +113,12 @@ proc prepareMessage(repo: Repository, messages: seq[string], op: Operation,
   ## progress already prepared (`MERGE_MSG`), then the commit being amended.
   ## Returns the *file*, not the text, because the hook runs on the file next
   ## and the caller reads it back afterwards.
+  ## A source that is *given* wins even when it is empty: `-m ""` on an amend
+  ## is an empty message, not "keep the old one" (`builtin/commit.c:
+  ## prepare_to_commit` tests `have_option_m` and `logfile`, not the text).
   var msg = joinMessages(messages)
-  if msg.len == 0 and op != opNone: msg = repo.readState("MERGE_MSG")
-  if msg.len == 0: msg = amended
+  if messages.len == 0 and op != opNone: msg = repo.readState("MERGE_MSG")
+  if messages.len == 0 and msg.len == 0: msg = amended
   if signoff:
     msg = appendSignoff(cleanupMessage(msg, dropComments = false),
                         getIdent(repo.cfg, irCommitter))
@@ -123,13 +127,14 @@ proc prepareMessage(repo: Repository, messages: seq[string], op: Operation,
   if useEditor: launchEditor(repo.cfg, result)
 
 const
-  synopsis = "[-a] [-m <msg>] [-F <file>] [--amend] [--author=<author>] [--date=<date>]\n[-s] [-q] [--allow-empty] [--no-verify] [-e|--no-edit] [--] [<pathspec>…]"
+  synopsis = "[-a] [-m <msg>] [-F <file>] [--amend] [--author=<author>] [--date=<date>]\n[-s] [-q] [--allow-empty] [--allow-empty-message] [--no-verify] [-e|--no-edit] [--] [<pathspec>…]"
   options = [
     opt("-a|--all", help = "stage every tracked change first"),
     opt("-m|--message", okValue, arg = "<msg>", help = "the message; repeatable, paragraphs joined"),
     opt("-F|--file", okValue, arg = "<file>", help = "read the message from a file, `-` for stdin"),
     opt("--amend", help = "replace the tip commit"),
     opt("--allow-empty", help = "record a commit with no change"),
+    opt("--allow-empty-message", help = "record a commit whose message is empty"),
     opt("-s|--signoff", help = "add a Signed-off-by trailer"),
     opt("-q|--quiet", help = "print no summary"),
     opt("-n|--no-verify", help = "skip the pre-commit and commit-msg hooks"),
@@ -243,7 +248,7 @@ proc cmdCommit*(c: Ctx, argv: seq[string]): int =
 
   # 1. pre-commit, before a message exists.
   if not noVerify:
-    let rc = runHook(repo.cfg, repo.gitDir, hookIndex, "pre-commit")
+    let rc = runHook(repo.cfg, repo.gitDir, repo.workTree, hookIndex, "pre-commit")
     if rc != 0: return rc
 
   # 2. the message.
@@ -254,12 +259,17 @@ proc cmdCommit*(c: Ctx, argv: seq[string]): int =
 
   # 3. commit-msg, which may rewrite the file.
   if not noVerify:
-    let rc = runHook(repo.cfg, repo.gitDir, hookIndex, "commit-msg", msgFile)
+    let rc = runHook(repo.cfg, repo.gitDir, repo.workTree, hookIndex, "commit-msg", msgFile)
     if rc != 0: return rc
 
   # 4. read back and clean up.
   let msg = cleanupMessage(readWholeFile(msgFile), dropComments = useEditor)
-  failIf(msg.len == 0, "Aborting commit due to empty commit message.")
+  # A plain line and a status of 1, not a fatal (`builtin/commit.c:cmd_commit`,
+  # `message_is_empty`), and nothing written: under `-a` the index stays as
+  # it was, as git rolls back its lock.
+  if msg.len == 0 and not o.has("allow-empty-message"):
+    stderr.write "Aborting commit due to empty commit message.\n"
+    return 1
 
   # 5. the commit, then the ref.
   let author = identFor(repo.cfg, irAuthor, o.val "author", o.val "date",
@@ -299,6 +309,8 @@ proc cmdCommit*(c: Ctx, argv: seq[string]): int =
   # commit prints its date because that date is *not* this moment
   # (`builtin/commit.c:author_date_is_interesting`).
   if not quiet:
-    repo.summarizeCommit(newOid, rootCommit = parents.len == 0,
+    # "(root-commit)" means there was no HEAD before, so not an amended root
+    # (`builtin/commit.c:cmd_commit`, `!current_head`).
+    repo.summarizeCommit(newOid, rootCommit = parents.len == 0 and not amend,
                          showDate = amend or havePicked)
   0

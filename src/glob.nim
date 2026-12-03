@@ -9,7 +9,8 @@
 ##   `*`        any run of characters
 ##   `**`       any run of characters *including* `/`, in pathname mode,
 ##              when it is a whole component: `**/x`, `a/**/b`, `a/**`
-##   `[abc]`    one of a set; `[a-z]` ranges, `[!abc]` or `[^abc]` negated
+##   `[abc]`    one of a set; `[a-z]` ranges, `[[:alpha:]]` POSIX classes,
+##              `[!abc]` or `[^abc]` negated
 ##   `\x`       a literal `x`
 ##
 ## Two flags, and nothing else, distinguish the callers' dialects:
@@ -49,40 +50,89 @@ func foldIf(c: char, fold: bool): char {.inline.} =
   ## The character lower-cased when matching case-insensitively.
   if fold and c >= 'A' and c <= 'Z': char(ord(c) + 32) else: c
 
+func posixClass(name: string, t: char, fold: bool): int =
+  ## Does `t` belong to the `[:name:]` class?  1 or 0, and -1 for a name git
+  ## does not know, which makes the whole pattern match nothing.  The classes
+  ## are git's locale-free ASCII ones (`sane-ctype.h`): `space` is
+  ## `\t \n \r` and the space, without `\v` and `\f`, and nothing at or above
+  ## 0x80 is in any class.  Under case folding the text arrives folded, so
+  ## `lower` takes any letter, and `upper` is made to (`wildmatch.c:dowild`).
+  let hit = case name
+    of "alnum": t in {'0'..'9', 'a'..'z', 'A'..'Z'}
+    of "alpha": t in {'a'..'z', 'A'..'Z'}
+    of "blank": t in {' ', '\t'}
+    of "cntrl": t in {'\0'..'\x1f', '\x7f'}
+    of "digit": t in {'0'..'9'}
+    of "graph": t in {'!'..'~'}
+    of "lower": t in {'a'..'z'}
+    of "print": t in {' '..'~'}
+    of "punct": t in {'!'..'/', ':'..'@', '['..'`', '{'..'~'}
+    of "space": t in {'\t', '\n', '\r', ' '}
+    of "upper": t in {'A'..'Z'} or (fold and t in {'a'..'z'})
+    of "xdigit": t in {'0'..'9', 'a'..'f', 'A'..'F'}
+    else: return -1
+  ord(hit)
+
 func matchClass(pat: string, pi: var int, ch: char, fold: bool): bool =
   ## Match one `[...]` bracket expression against `ch`, leaving `pi` just past
-  ## the closing `]`.
+  ## the closing `]`.  A transcription of the `case '['` arm of
+  ## `wildmatch.c:dowild`, quirks included, because a class is where the
+  ## matchers people know disagree:
   ##
-  ## `]` immediately after the opening bracket (or after the negation) is a
-  ## literal, which is the standard escape hatch for putting one in a set; a
-  ## `-` with a `]` after it is a literal for the same reason.  An
-  ## unterminated class is a malformed pattern and matches nothing, rather
-  ## than being read past the end of the pattern.
-  ##
-  ## A bare member is a one-character range, so `[abc]` and `[a-c]` are the
-  ## same loop with the endpoints picked differently.
+  ## - `]` first in the set (after any `!` or `^`) is a literal, and so is a
+  ##   `-` that starts the set, ends it, or follows a range (`[a-c-e]`).
+  ## - `[:name:]` is a POSIX class (`posixClass`); a `[:` with no `:]` before
+  ##   the next `]` is a literal `[`, and an unknown name matches nothing.
+  ## - Case folding folds the *text* and not the set: under it `[a]` matches
+  ##   `A`, and `[A]` matches neither `a` nor `A`.  A range also tries the
+  ##   text's upper case, which is what keeps `[A-Z]` matching `a` and `A`.
+  ## - An unterminated class (or a trailing `\`) matches nothing, rather than
+  ##   being read past the end of the pattern.
+  template at(k: int): char = (if k < pat.len: pat[k] else: '\0')
+  let t = foldIf(ch, fold)
   var i = pi + 1
-  let negated = i < pat.len and pat[i] in {'!', '^'}
+  let negated = at(i) in {'!', '^'}
   if negated: inc i
-  let c = foldIf(ch, fold)
   var matched = false
-  var first = true
-  while i < pat.len and (pat[i] != ']' or first):
-    first = false
-    var lo = pat[i]
-    if lo == '\\' and i + 1 < pat.len:
+  var prev = '\0'               # the last literal member, a range's low end
+  var c = at(i)
+  while true:
+    if c == '\0': return false
+    if c == '\\':
       inc i
-      lo = pat[i]
-    var hi = lo
-    if i + 2 < pat.len and pat[i+1] == '-' and pat[i+2] != ']':
-      hi = pat[i+2]
-      if hi == '\\' and i + 3 < pat.len:
+      c = at(i)
+      if c == '\0': return false
+      if t == c: matched = true
+    elif c == '-' and prev != '\0' and at(i + 1) notin {'\0', ']'}:
+      inc i
+      c = at(i)
+      if c == '\\':
         inc i
-        hi = pat[i+2]
-      i += 2
+        c = at(i)
+        if c == '\0': return false
+      if prev <= t and t <= c: matched = true
+      elif fold and t in {'a'..'z'}:
+        let u = char(ord(t) - 32)
+        if prev <= u and u <= c: matched = true
+      c = '\0'                  # a range cannot be the low end of another
+    elif c == '[' and at(i + 1) == ':':
+      var e = i + 2
+      while at(e) notin {'\0', ']'}: inc e
+      if at(e) == '\0': return false
+      if e - (i + 2) - 1 < 0 or pat[e - 1] != ':':
+        if t == '[': matched = true       # no `:]`: a literal `[`
+      else:
+        case posixClass(pat[i + 2 ..< e - 1], t, fold)
+        of -1: return false
+        of 1: matched = true
+        else: discard
+        i = e
+        c = '\0'
+    elif t == c: matched = true
+    prev = c
     inc i
-    if foldIf(lo, fold) <= c and c <= foldIf(hi, fold): matched = true
-  if i >= pat.len: return false
+    c = at(i)
+    if c == ']': break
   pi = i + 1
   matched != negated
 

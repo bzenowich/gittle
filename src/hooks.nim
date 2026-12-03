@@ -14,7 +14,12 @@
 ##
 ## `core.hooksPath` is honored: it costs one config lookup, and a repository
 ## that sets it has hooks somewhere gittle would otherwise silently skip --
-## which would look like the hook passing.
+## which would look like the hook passing.  A relative one is relative to the
+## top of the working tree, not to `$GIT_DIR`: git chdirs there before it runs
+## a command (`setup.c:setup_work_tree`) and then simply `access`es the
+## configured path (`hook.c:find_hook`, `path.c:adjust_git_path`), so the
+## common `core.hooksPath = .git/hooks` names `<top>/.git/hooks`.  The hook
+## runs from there too.
 ##
 ## ## Why fork/exec rather than a shell
 ##
@@ -25,18 +30,24 @@
 ## `core.editor` is documented to be a shell command line ("emacs -nw", "code
 ## --wait"), and git runs it the same way.
 
-import std/[os, posix]
+import std/[os, posix, strutils]
 import config, util
 
-proc hookPath(cfg: Config, gitDir, name: string): string =
-  ## The hook's file, or "" if there is nothing executable there.
-  let dir = if cfg.has("core.hooksPath"): cfg.get("core.hooksPath")
-            else: gitDir / "hooks"
-  let path = (if isAbsolute(dir): dir else: gitDir / dir) / name
+proc hookPath(cfg: Config, gitDir, top, name: string): string =
+  ## The hook's file, or "" if there is nothing executable there.  `top` is
+  ## the directory a relative `core.hooksPath` is read against.
+  var dir = gitDir / "hooks"
+  if cfg.has("core.hooksPath"):
+    dir = cfg.get("core.hooksPath")
+    if dir.startsWith("~/"): dir = getHomeDir() / dir[2 .. ^1]  # git_config_pathname
+    if not isAbsolute(dir): dir = top / dir
+  let path = dir / name
   if fileExists(path) and access(path.cstring, X_OK) == 0: path else: ""
 
-proc runCommand(argv: openArray[string], env: openArray[(string, string)]): int =
-  ## Fork, exec, wait.  The child inherits stdin, stdout and stderr untouched.
+proc runCommand(argv: openArray[string], env: openArray[(string, string)],
+                dir = ""): int =
+  ## Fork, exec, wait, in `dir` if one is given.  The child inherits stdin,
+  ## stdout and stderr untouched.
   var cargs: seq[cstring]
   for a in argv: cargs.add a.cstring
   cargs.add nil
@@ -44,6 +55,7 @@ proc runCommand(argv: openArray[string], env: openArray[(string, string)]): int 
   failIf(pid < 0, "cannot fork: " & $strerror(errno))
   if pid == 0:
     for (k, v) in env: putEnv(k, v)
+    if dir.len > 0 and chdir(dir.cstring) != 0: quit(127)
     discard execv(cargs[0], cast[cstringArray](addr cargs[0]))
     # Only reached if exec failed.  `_exit(127)` is the shell's convention for
     # "command not found", and it must not run Nim's exit handlers in a forked
@@ -55,20 +67,22 @@ proc runCommand(argv: openArray[string], env: openArray[(string, string)]): int 
   if WIFEXITED(status): int(WEXITSTATUS(status))
   else: 128 + int(WTERMSIG(status))
 
-proc runHook*(cfg: Config, gitDir, indexFile, name: string,
+proc runHook*(cfg: Config, gitDir, workTree, indexFile, name: string,
               args: varargs[string]): int =
-  ## Run a hook if it exists; a missing hook is a pass.
+  ## Run a hook if it exists; a missing hook is a pass.  It runs at the top
+  ## of `workTree` (or in `gitDir` when there is none), where git runs it.
   ##
   ## `GIT_INDEX_FILE` is not a detail: a `pre-commit` hook's whole job is to
   ## inspect *what is about to be committed*, and under `commit -a` or
   ## `commit <path>` that is not the index on disk.  git points the hook at the
   ## temporary index it built, and so does this -- otherwise a linter hook
   ## silently checks the previous staged state and passes.
-  let path = hookPath(cfg, gitDir, name)
+  let top = if workTree.len > 0: workTree else: gitDir
+  let path = hookPath(cfg, gitDir, top, name)
   if path.len == 0: return 0
   var argv = @[path]
   for a in args: argv.add a
-  runCommand(argv, {"GIT_DIR": gitDir, "GIT_INDEX_FILE": indexFile})
+  runCommand(argv, {"GIT_DIR": gitDir, "GIT_INDEX_FILE": indexFile}, top)
 
 proc editorCommand(cfg: Config): string =
   ## git's search order (`editor.c:git_editor`): `GIT_EDITOR`, `core.editor`,

@@ -24,7 +24,6 @@
 ## otherwise it is an error naming both possibilities.  `--` settles it, which
 ## is why scripts should use it and why the error message says so.
 
-import std/strutils
 import ../cli, ../commitobj, ../diffcore, ../ident, ../oid, ../pretty,
        ../regex, ../repository, ../revision, ../revwalk, ../util
 
@@ -72,6 +71,7 @@ const
     opt("--abbrev", okValue, arg = "<n>", help = "abbreviate object IDs to <n> digits"),
     opt("--date", okValue, arg = "<format>", help = "the date format"),
     opt("--pretty|--format", okOptValue, key = "format", arg = "[=<format>]",
+        noValue = "medium",
         help = "the commit format: oneline, medium, full, fuller, raw, format:<fmt>"),
     opt("--grep", okValue, arg = "<pattern>", help = "commits whose message matches; repeatable"),
     opt("--author", okValue, arg = "<pattern>", help = "commits whose author matches"),
@@ -114,7 +114,7 @@ proc cmdLog*(c: Ctx, args: seq[string]): int =
       of "oneline": (opts.kind = pkOneline; opts.abbrevCommit = true)
       of "no-decorate": decorateMode = "no"
       of "decorate": decorateMode = if v.len == 0: "short" else: v
-      of "abbrev": abbrevLen = parseInt(v)
+      of "abbrev": abbrevLen = abbrevArg(v)
       of "date": opts.dateMode = parseDateMode(v)
       of "format": parsePretty(v, opts)
       of "grep": greps.add v
@@ -149,8 +149,9 @@ proc cmdLog*(c: Ctx, args: seq[string]): int =
   # to format a list of commits somebody already has.
   # `log` shows no diff unless one was asked for, which is the one place it
   # differs from `show`.  Tracked separately from `-s`, because `-s --stat`
-  # *is* a request for a diff.
-  let wantDiff = dopts.formats.card > 0
+  # *is* a request for a diff -- and `-s` alone is not: it prints nothing,
+  # not even the blank line that would introduce a diff.
+  let wantDiff = dopts.formats.card > 0 and dopts.formats != {dfNone}
   checkDiffOpts(dopts)
   opts.nulTerminate = dopts.nulTerminate
 
@@ -189,10 +190,10 @@ proc cmdLog*(c: Ctx, args: seq[string]): int =
                               elif left: "< " else: "> ")
     if not wantDiff or not d.changed: return
     # One blank line between the message and the diff, and none after a
-    # `oneline` header (`log-tree.c:log_tree_diff_flush`).  `---` goes on that
-    # line when a stat and a patch were both asked for -- the only place the
-    # two formats interact.
-    if opts.kind != pkOneline:
+    # `oneline` header or an empty format (`log-tree.c:log_tree_diff_flush`).
+    # `---` goes on that line when a stat and a patch were both asked for --
+    # the only place the two formats interact.
+    if opts.kind != pkOneline and not opts.emptyFormat:
       if dfStat in dopts.formats and dfPatch in dopts.formats: result.add "---"
       result.add "\n"
     result.add d.text

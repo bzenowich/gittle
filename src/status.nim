@@ -44,7 +44,7 @@
 ## `--ignored` (docs/08 cuts it), submodule summaries, and `bisect` and `am`,
 ## whose in-progress states have no command behind them in gittle.
 
-import std/[algorithm, os, sets, strutils]
+import std/[algorithm, os, sequtils, sets, strutils]
 import color, diffcore, dir, ignore, index, objects, pathspec, refs,
        repository, revision, revwalk, sequencer, util
 
@@ -132,13 +132,17 @@ proc collapseUntracked(idx: Index, paths: seq[string]): seq[string] =
   ## brand-new `a/b/c/d.txt` collapses all the way to `a/`.  A directory that
   ## also holds a tracked file is left alone and its untracked files are
   ## listed one by one.
+  ##
+  ## A nested repository arrives from the walk already as `name/`, and counts
+  ## as untracked content of the directories above it like any file: a new
+  ## `nested/` holding nothing but `nested/inner/.git` is `?? nested/`, and
+  ## only `-uall` names `nested/inner/` (`dir.c:treat_directory`: under
+  ## `DIR_SHOW_OTHER_DIRECTORIES` a directory the index lacks is one entry if
+  ## anything below it is untracked, and a nested repository below it is).
+  ## Its own trailing `/` is the last cut tried, so with nothing untracked
+  ## above it the name comes back unchanged.
   var seen: seq[string]
   for p in paths:
-    # The walk already collapsed a nested repository to `name/`; there is
-    # nothing above it that could be collapsed further.
-    if p.endsWith("/"):
-      if seen.len == 0 or seen[^1] != p: seen.add p
-      continue
     var cut = -1
     var at = p.find('/')
     while at >= 0:
@@ -243,11 +247,19 @@ proc computeStatus*(repo: Repository, idx: Index, ps: Pathspec,
   result.entries = byPath
 
   result.op = repo.currentOp
+  if result.op == opNone:
+    # A multi-commit pick that stopped before its first commit -- refused on
+    # a dirty index -- has a todo list and no CHERRY_PICK_HEAD, and is still
+    # in progress (`sequencer.c:sequencer_get_last_command`).  `opHead`
+    # stays empty: "Cherry-pick currently in progress."
+    let todo = repo.readState(sequencerDir / "todo").strip(trailing = false)
+    if todo.startsWith("pick ") or todo.startsWith("p "): result.op = opCherryPick
+    elif todo.startsWith("revert "): result.op = opRevert
   case result.op
   of opCherryPick, opRevert:
     let o = repo.stateOid(if result.op == opCherryPick: "CHERRY_PICK_HEAD"
                           else: "REVERT_HEAD")
-    result.opHead = repo.uniqueAbbrev(o, repo.autoAbbrev)
+    if o != nullOid: result.opHead = repo.uniqueAbbrev(o, repo.autoAbbrev)
   of opRebase:
     let name = repo.readState(rebaseDir / "head-name").strip()
     if name.startsWith(headsPrefix): result.opBranch = name[headsPrefix.len .. ^1]
@@ -277,6 +289,13 @@ proc computeStatus*(repo: Repository, idx: Index, ps: Pathspec,
     let found = walkWorkTree(repo, idx, ig, ps)
     result.untracked = if untracked == umAll: found
                        else: collapseUntracked(idx, found)
+    # A directory listed under a name the index has as a *file* -- a tracked
+    # file someone replaced with a directory -- is not shown; that file is
+    # reported deleted instead (`read-cache.c:index_name_is_other`, which
+    # `wt-status.c` asks of every untracked entry).  `-uall` lists the files
+    # inside it, whose own names the index does not have.
+    result.untracked = result.untracked.filterIt(
+      not (it.endsWith("/") and idx.isTracked(it[0 ..< it.len - 1])))
 
 # ---------------------------------------------------------------------------
 # Rendering: one walk, four formats
@@ -384,7 +403,10 @@ proc inProgressBlock(st: Status, unmerged: bool): string =
              else: "All conflicts fixed but you are still merging.\n"
   of opCherryPick, opRevert:
     let noun = if st.op == opCherryPick: "cherry-picking" else: "reverting"
-    result = "You are currently " & noun & " commit " & st.opHead & ".\n"
+    result = if st.opHead.len == 0:
+               (if st.op == opCherryPick: "Cherry-pick" else: "Revert") &
+               " currently in progress.\n"
+             else: "You are currently " & noun & " commit " & st.opHead & ".\n"
   of opRebase:
     # A rebase's two halves are one sentence with different words in it, and
     # both pluralise on the same count (`wt-status.c:show_rebase_information`)

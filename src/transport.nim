@@ -247,7 +247,7 @@ type
 
   RemoteUrl = object
     kind: UrlKind
-    user, host, port: string
+    host, port: string ## `host` is `user@host` whole, as ssh is given it
     path: string
     scheme: string     ## only for the unsupported ones, to name it in the error
 
@@ -266,13 +266,74 @@ type
     adverts*: seq[RemoteRef]  ## every ref the server has; see `handshake`
     url*: string
 
+func hostEnd(s: string, start: int): int =
+  ## Where the host part of `s` stops being bracketed: the index of the `]`
+  ## closing a `[` that opens it -- or that follows the first `@[` anywhere
+  ## in `s`, so `user@[::1]` counts -- and `start` when there is no such
+  ## pair (`connect.c:host_end`).  The colons inside the brackets are the
+  ## host's, not separators.
+  let at = s.find("@[", start)
+  let open = if at >= 0: at + 1 else: start
+  if open < s.len and s[open] == '[':
+    let close = s.find(']', open + 1)
+    if close >= 0: return close
+  start
+
+func isPort(s: string): bool =
+  ## `strtol` accepted all of it and the number fits in 16 bits, which is all
+  ## `connect.c:get_host_and_port` and `get_port` ask.  Leading blanks and a
+  ## sign are `strtol`'s, so `+22` is a port as far as git is concerned.
+  var i = 0
+  while i < s.len and s[i] in {' ', '\t', '\n', '\v', '\f', '\r'}: inc i
+  var neg = false
+  if i < s.len and s[i] in {'+', '-'}:
+    neg = s[i] == '-'
+    inc i
+  if i >= s.len: return false
+  var n = 0
+  while i < s.len and s[i] in {'0'..'9'}:
+    n = min(n * 10 + (ord(s[i]) - ord('0')), 1_000_000)
+    inc i
+  i == s.len and (n == 0 or not neg) and n < 65536
+
+func splitHostPort(hostAndPort: string): tuple[host, port: string] =
+  ## `connect.c:get_host_and_port`, then `get_port`.  A bracketed host loses
+  ## its brackets, and a port is looked for only *after* the `]` -- whatever
+  ## else follows the bracket is dropped, as git drops it.  An unbracketed
+  ## one is split at its first colon when a valid port follows, and loses a
+  ## bare trailing colon.  Failing both, a `host:port` *inside* the brackets
+  ## is split as well, so `[host:22]:repo` is port 22.
+  var h = hostAndPort
+  var tail = h
+  let close = hostEnd(h, 0)
+  if close > 0:
+    let open = (let at = h.find("@["); if at >= 0: at + 1 else: 0)
+    tail = h[close + 1 .. ^1]
+    h = h[0 ..< open] & h[open + 1 ..< close]
+  let colon = tail.find(':')
+  if colon >= 0:
+    if isPort(tail[colon + 1 .. ^1]):
+      result.port = tail[colon + 1 .. ^1]
+      if close == 0: h = h[0 ..< colon]
+    elif colon == tail.len - 1 and close == 0:
+      h = h[0 ..< colon]
+  if result.port.len == 0:
+    let c = h.find(':')
+    if c >= 0 and isPort(h[c + 1 .. ^1]):
+      result.port = h[c + 1 .. ^1]
+      h = h[0 ..< c]
+  result.host = h
+
 proc parseUrl(url: string): RemoteUrl =
   ## The four forms git accepts for an ssh-or-local remote, and the ones it
-  ## accepts that gittle does not.
+  ## accepts that gittle does not.  This is `connect.c:parse_connect_url`.
   ##
   ## The scp-like `host:path` is the awkward one: it is recognised only when a
-  ## colon appears *before* any slash (`connect.c:parse_connect_url`), so that
-  ## `./dir:with:colons` stays a path and `github.com:me/repo` does not.
+  ## colon appears *before* any slash (`url.c:url_is_local_not_ssh`), so that
+  ## `./dir:with:colons` stays a path and `github.com:me/repo` does not.  The
+  ## colon that test finds may be inside an IPv6 literal -- `[::1]:repo` --
+  ## so the separator is looked for only after a bracketed host
+  ## (`hostEnd`), in both forms.
   for scheme in ["git://", "http://", "https://", "ftp://", "ftps://"]:
     if url.startsWith(scheme):
       return RemoteUrl(kind: urUnsupported, scheme: scheme[0 ..< scheme.len - 3])
@@ -280,52 +341,27 @@ proc parseUrl(url: string): RemoteUrl =
   if url.startsWith("file://"):
     return RemoteUrl(kind: urLocal, path: url["file://".len .. ^1])
 
+  var start, sep: int
+  var sepChar: char
   if url.startsWith("ssh://"):
-    var rest = url["ssh://".len .. ^1]
-    let slash = rest.find('/')
-    var authority = if slash < 0: rest else: rest[0 ..< slash]
-    result.path = if slash < 0: "/" else: rest[slash .. ^1]
-    result.kind = urSsh
-    let at = authority.rfind('@')
-    if at >= 0:
-      result.user = authority[0 ..< at]
-      authority = authority[at + 1 .. ^1]
-    # A bracketed IPv6 literal keeps its colons; only a colon after the
-    # closing bracket, or in an unbracketed authority, is a port.
-    if authority.startsWith("["):
-      let close = authority.find(']')
-      failIf(close < 0, "invalid ssh url: " & url)
-      result.host = authority[1 ..< close]
-      if close + 1 < authority.len and authority[close + 1] == ':':
-        result.port = authority[close + 2 .. ^1]
-    else:
-      let colon = authority.find(':')
-      if colon >= 0:
-        result.host = authority[0 ..< colon]
-        result.port = authority[colon + 1 .. ^1]
-      else:
-        result.host = authority
-    # `ssh://host/~user/repo` means a path relative to a home directory; the
-    # leading slash is git's syntax, not part of the path (`connect.c`).
-    if result.path.startsWith("/~"): result.path = result.path[1 .. ^1]
-    return
-
-  let colon = url.find(':')
-  let slash = url.find('/')
-  if colon > 0 and (slash < 0 or colon < slash):
-    var authority = url[0 ..< colon]
-    result.kind = urSsh
-    result.path = url[colon + 1 .. ^1]
-    let at = authority.rfind('@')
-    if at >= 0:
-      result.user = authority[0 ..< at]
-      authority = authority[at + 1 .. ^1]
-    if authority.startsWith("[") and authority.endsWith("]"):
-      authority = authority[1 ..< authority.len - 1]
-    result.host = authority
-    return
-
-  RemoteUrl(kind: urLocal, path: url)
+    start = "ssh://".len
+    sepChar = '/'
+  else:
+    let colon = url.find(':')
+    let slash = url.find('/')
+    if colon <= 0 or (slash >= 0 and slash < colon):
+      return RemoteUrl(kind: urLocal, path: url)
+    sepChar = ':'
+  sep = url.find(sepChar, hostEnd(url, start))
+  failIf(sep < 0, "no path in remote '" & url & "'")
+  result.kind = urSsh
+  (result.host, result.port) = splitHostPort(url[start ..< sep])
+  result.path = url[(if sepChar == ':': sep + 1 else: sep) .. ^1]
+  # `ssh://host/~user/repo` means a path relative to a home directory; the
+  # character before the `~` is git's syntax, not part of the path.  git
+  # tests the second character whatever the first is, in both forms.
+  if result.path.len > 1 and result.path[1] == '~':
+    result.path = result.path[1 .. ^1]
 
 func sqQuote(s: string): string =
   ## Wrap in single quotes for the remote's shell, the way `sq_quote` does:
@@ -403,7 +439,7 @@ proc connect*(url: string, program: string): Conn =
   else:
     argv = @["ssh"]
     if u.port.len > 0: argv.add ["-p", u.port]
-    argv.add(if u.user.len > 0: u.user & "@" & u.host else: u.host)
+    argv.add u.host
     argv.add program & " " & sqQuote(u.path)
 
   let (pid, toChild, fromChild) = spawn(argv)

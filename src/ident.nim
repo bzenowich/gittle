@@ -20,12 +20,14 @@
 ##      are named by their own hash.  git guesses from the hostname and marks
 ##      the result as implicit; that is a compatibility nicety v1 does without.
 ##
-## `GIT_COMMITTER_DATE` / `GIT_AUTHOR_DATE` override the clock.  v1 accepts the
-## raw `<epoch> <±hhmm>` form and ISO 8601, which is the cut from `docs/05`:
-## git's free-form "approxidate" parser (`yesterday`, `3 weeks ago`) is several
-## hundred lines on its own and buys nothing a script needs.
+## `GIT_COMMITTER_DATE` / `GIT_AUTHOR_DATE` override the clock.  gittle
+## accepts the three forms git documents for them (git-commit(1), "DATE
+## FORMATS") -- the raw `<epoch> <±hhmm>`, RFC 2822 and ISO 8601 -- which is
+## the cut from `docs/05`: git's free-form "approxidate" parser (`yesterday`,
+## `3 weeks ago`) is several hundred lines on its own and buys nothing a
+## script needs.
 
-import std/[os, strutils, times]
+import std/[os, posix, strutils, times]
 import config, util
 
 type
@@ -60,44 +62,128 @@ proc parseTzOffset(s: string): int =
   let mag = parseInt(s[1 .. 2]) * 60 + parseInt(s[3 .. 4])
   if s[0] == '-': -mag else: mag
 
+func daysFromCivil(y, m, d: int): int64 =
+  ## Days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's
+  ## `days_from_civil`).  A day past the month's end simply runs on into the
+  ## next month, as `date.c:tm_to_time_t` lets it: git takes `02-30`.
+  let y = if m <= 2: y - 1 else: y
+  let era = (if y >= 0: y else: y - 399) div 400
+  let yoe = y - era * 400
+  let doy = (153 * ((m + 9) mod 12) + 2) div 5 + d - 1
+  int64(era) * 146097 + int64(yoe * 365 + yoe div 4 - yoe div 100 + doy) - 719468
+
+const monthNames = ["jan", "feb", "mar", "apr", "may", "jun",
+                    "jul", "aug", "sep", "oct", "nov", "dec"]
+
 proc parseDate*(s: string): tuple[when0: int64, tzOffset: int] =
-  ## The two date spellings v1 accepts.
+  ## The date spellings gittle accepts, each the way `date.c:parse_date_basic`
+  ## reads it:
   ##
-  ## * git's internal form, `<epoch> <±hhmm>` -- what git itself writes, and
-  ##   what a script that wants a reproducible commit passes in.
-  ## * ISO 8601, `2026-09-01T12:00:00±hh:mm` (a space instead of `T`, and a
-  ##   `Z` instead of an offset, both work; the seconds and the zone may be
-  ##   left off).
+  ## * git's raw form, `<epoch> <±hhmm>`, also `@`-prefixed
+  ##   (`match_object_header_date`) -- what git itself writes, and what a
+  ##   script that wants a reproducible commit passes in;
+  ## * RFC 2822, `Thu, 07 Apr 2005 22:13:13 +0200` (the weekday optional);
+  ## * ISO 8601, `2005-04-07T22:13:13+02:00` -- a space for the `T`, a
+  ##   fraction after the seconds, the seconds themselves, and the zone may
+  ##   all be left out or varied; the zone may be `Z`, `±hh`, `±hhmm` or
+  ##   `±hh:mm`, with or without a space before it.
+  ##
+  ## R1: the offset written is the offset *recorded*.  `+0200` is part of the
+  ## commit's bytes, not just a way of naming the instant, so converting it
+  ## to the local zone (as an earlier version did) forked the object.  Only
+  ## a date with no zone at all takes the local one, at that date -- which
+  ## is git's `mktime` fallback.  A bare `<epoch>` is the same.
   let t = s.strip()
   failIf(t.len == 0, "empty date")
+  var i = 0
+  proc skipWs() =
+    while i < t.len and t[i] in Whitespace: inc i
+  proc number(lo, hi: int): int =
+    ## `lo` to `hi` digits, or -1 with nothing consumed.
+    var j = i
+    while j < t.len and t[j] in Digits and j - i < hi: inc j
+    if j - i < lo: return -1
+    result = parseInt(t[i ..< j])
+    i = j
+  proc lit(c: char): bool =
+    result = i < t.len and t[i] == c
+    if result: inc i
+  const noZone = low(int)
+  proc zone(): int =
+    ## `Z`, `UTC`, `GMT`, `±hh`, `±hhmm`, `±hh:mm` -> minutes east; else
+    ## `noZone` (`date.c:match_tz`, and the zone names it knows).
+    let save = i
+    skipWs()
+    if lit('Z'): return 0
+    if i + 3 <= t.len and t[i ..< i + 3].toLowerAscii in ["utc", "gmt"]:
+      i += 3
+      return 0
+    if i < t.len and t[i] in {'+', '-'}:
+      let neg = t[i] == '-'
+      inc i
+      let h = number(2, 2)
+      var m = 0
+      if h >= 0:
+        discard lit(':')
+        if i < t.len and t[i] in Digits: m = number(2, 2)
+        if m >= 0: return (if neg: -(h * 60 + m) else: h * 60 + m)
+    i = save
+    noZone
 
-  # <epoch> <±hhmm>
-  let parts = t.splitWhitespace()
-  if parts.len == 2 and parts[0].len > 0 and parts[0].allCharsInSet(Digits):
-    return (parseBiggestInt(parts[0]).int64, parseTzOffset(parts[1]))
+  # The raw form.  `number` stops at 18 digits so that `parseInt` cannot
+  # overflow; an epoch that long is not a date anyone means.
+  discard lit('@')
+  let epoch = if i < t.len and t[i] in Digits: number(1, 18) else: -1
+  if epoch >= 0 and (i == t.len or t[i] in Whitespace):
+    let z = zone()
+    if i == t.len:
+      if z != noZone: return (int64(epoch), z)
+      var tm: Tm
+      var tt = posix.Time(epoch)
+      discard localtime_r(tt, tm)
+      return (int64(epoch), int(tm.tm_gmtoff div 60))
 
-  # ISO 8601.  Nim's parser wants the shape spelled out, so try the plausible
-  # ones rather than guessing.
-  var iso = t.replace("Z", "+00:00")
-  if iso.len > 10 and iso[10] == ' ': iso[10] = 'T'
-  # A compact zone (`+0200`) is ISO 8601 and git accepts it
-  # (`date.c:parse_date_basic`); Nim's `zzz` only parses the `+02:00` form.
-  # Widening it here rather than carrying a second format table is what lets
-  # this be the project's only date parser (docs/minimize-2.md §B3) -- the
-  # `--since=` path folded into it and must not lose a spelling git takes.
-  if iso.len > 5 and iso[^5] in {'+', '-'} and iso[^4 .. ^1].allCharsInSet(Digits):
-    iso = iso[0 .. ^3] & ":" & iso[^2 .. ^1]
-  # The seconds are optional in ISO 8601, and `2026-09-29T12:00` is how a
-  # person types a time of day.
-  for fmt in ["yyyy-MM-dd'T'HH:mm:sszzz", "yyyy-MM-dd'T'HH:mm:ss'.'fffzzz",
-              "yyyy-MM-dd'T'HH:mmzzz", "yyyy-MM-dd'T'HH:mm:ss",
-              "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd"]:
-    try:
-      let dt = parse(iso, fmt)
-      return (dt.toTime().toUnix(), -(dt.utcOffset div 60))
-    except TimeParseError, ValueError:
-      discard
-  fail("cannot parse date: " & s)
+  var y, mo, d, h, mi, sec = 0
+  i = 0
+  if t.len >= 5 and t[4] == '-':  # ISO 8601: yyyy-mm-dd
+    y = number(4, 4)
+    if not lit('-'): fail("cannot parse date: " & s)
+    mo = number(1, 2)
+    if not lit('-'): fail("cannot parse date: " & s)
+    d = number(1, 2)
+    if i < t.len and (t[i] == 'T' or t[i] in Whitespace): inc i
+  else:  # RFC 2822: [Thu,] 7 Apr 2005
+    while i < t.len and t[i] in Letters: inc i
+    discard lit(',')
+    skipWs()
+    d = number(1, 2)
+    skipWs()
+    mo = if i + 3 <= t.len: monthNames.find(t[i ..< i + 3].toLowerAscii) + 1 else: 0
+    i += 3
+    while i < t.len and t[i] in Letters: inc i  # `April` as well as `Apr`
+    skipWs()
+    y = number(4, 4)
+    skipWs()
+  if i < t.len:  # hh:mm[:ss[.fraction]]; ISO may stop at the date
+    h = number(1, 2)
+    if not lit(':'): fail("cannot parse date: " & s)
+    mi = number(2, 2)
+    if lit(':'):
+      sec = number(2, 2)
+      if lit('.'):
+        while i < t.len and t[i] in Digits: inc i
+  let z = zone()
+  failIf(i != t.len or y < 0 or mo < 1 or mo > 12 or d < 1 or d > 31 or
+         h notin 0 .. 23 or mi notin 0 .. 59 or sec notin 0 .. 60,
+         "cannot parse date: " & s)
+  let asUtc = daysFromCivil(y, mo, d) * 86400 + h * 3600 + mi * 60 + sec
+  if z != noZone: return (asUtc - z * 60, z)
+  # No zone written: the wall-clock time is local, at that date.
+  var tm = Tm(tm_year: cint(y - 1900), tm_mon: cint(mo - 1), tm_mday: cint(d),
+              tm_hour: cint(h), tm_min: cint(mi), tm_sec: cint(sec),
+              tm_isdst: -1)
+  let local = int64(mktime(tm))
+  (local, int((asUtc - local) div 60))
 
 proc parseIdentLine*(line: string): Ident =
   ## The inverse of `$`, over bytes some other tool wrote.

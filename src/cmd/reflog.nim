@@ -20,7 +20,6 @@
 ## `expire`, `delete` and `drop` are cut (docs/11): they are the pruning half,
 ## and a repository whose reflogs are never pruned is merely larger.
 
-import std/strutils
 import ../cli, ../commitobj, ../refs, ../repository, ../revision,
        ../revwalk, ../util
 
@@ -41,7 +40,7 @@ proc cmdReflog*(c: Ctx, args: seq[string]): int =
     if a in ["expire", "delete", "drop", "exists", "write", "list"]:
       fail("'reflog " & a & "' is out of scope for gittle v1 (docs/11)")
     elif a != "show": rest.add a
-  let maxCount = if o.has "n": parseInt(o.val "n") else: -1
+  let maxCount = if o.has "n": intArg(o.val "n") else: -1
   let repo = c.repo
   # A bare name is a ref, and `HEAD` is the default -- the same DWIM every
   # other command uses, so `reflog main` and `reflog refs/heads/main` agree.

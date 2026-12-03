@@ -190,7 +190,7 @@ proc applyDiffOpts*(p: Opts, o: var DiffOpts) =
         let parts = v.split(',')
         failIf(parts.len > 1,
                "--stat=<width>,<name-width> is out of scope for gittle v1")
-        o.statWidth = parseInt(parts[0])
+        o.statWidth = intArg(parts[0], "invalid --stat value: " & v)
     of "numstat": o.formats.incl dfNumstat
     of "name-only": o.formats.incl dfNameOnly
     of "name-status": o.formats.incl dfNameStatus
@@ -204,7 +204,7 @@ proc applyDiffOpts*(p: Opts, o: var DiffOpts) =
     of "ignore-cr-at-eol": o.ws = wsIgnoreCr
     of "unified":
       # `-U<n>` implies the patch (`diff.c`: `--unified` sets DIFF_FORMAT_PATCH).
-      o.ctxLen = parseInt(v)
+      o.ctxLen = intArg(v, "--unified expects a numerical value")
       o.formats.incl dfPatch
     of "diff-filter":
       o.filter = v.toUpperAscii
@@ -213,7 +213,7 @@ proc applyDiffOpts*(p: Opts, o: var DiffOpts) =
                "unsupported --diff-filter character '" & c &
                "': gittle detects no renames or copies, so only A, D, M and T occur")
     of "S": o.pickaxe = v
-    of "abbrev": o.abbrev = parseInt(v)
+    of "abbrev": o.abbrev = abbrevArg(v)
     of "no-color": o.color = false
     of "color": o.color = resolveColor(v)
     else: discard
@@ -285,6 +285,10 @@ proc listWorkTree(repo: Repository, idx: Index, ps: Pathspec): seq[FileEntry] =
       continue
     let (ok, st) = statPath(repo.workTreePath(e.path))
     if not ok: continue                        # deleted; absent on this side
+    # A directory where a file was tracked is that file deleted, not changed
+    # (`diff-lib.c:check_removed`: "the blob was removed!"); what is inside
+    # it is untracked, which is `status`'s business.
+    if (st.st_mode.uint32 and 0o170000) == 0o040000: continue
     var f = FileEntry(path: e.path, mode: modeForFile(st), fromWork: true)
     if e.statMatches(st) and e.size != 0:
       f.oid = e.oid

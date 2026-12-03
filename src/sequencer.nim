@@ -178,35 +178,58 @@ proc conflictComments*(res: MergeResult): string =
 # ---------------------------------------------------------------------------
 
 proc mergeIntoWorkTree*(repo: Repository, idx: Index, base, ours, theirs: TreeMap,
-                        opts: MergeOpts, verb: string): MergeResult =
+                        opts: MergeOpts): MergeResult =
   ## Merge three trees, refuse if it would destroy work, and apply it.
   ##
   ## The refusal is the same two-way check `checkout` uses, asked between
   ## *ours* and the merge result: a path the merge does not change cannot be
   ## overwritten, and a path it does change must be one the user has not
   ## edited.  It happens before the first write, so a refused merge leaves the
-  ## working tree exactly as it was.
+  ## working tree exactly as it was.  Its words always say "merge", whichever
+  ## command asked -- they are merge-ort's checkout talking
+  ## (`merge-ort.c:checkout`) -- and what follows them is the caller's:
+  ## `merge` gives up with status 2, a pick with a fatal, `stash` with a
+  ## `status` listing.  So a refusal comes back in `refused` rather than
+  ## ending the process here.
   result = repo.mergeTrees(base, ours, theirs, opts)
   let plan = repo.planTwoWay(idx, ours, result.resultTreeMap, force = false)
-  if plan.refused(verb):
-    # git's status here is 2, not 1: the strategy was asked and could not run,
-    # which it distinguishes from a merge that ran and conflicted.
-    stderr.write "Merge with strategy ort failed.\n"
-    exitWith(2)
-  repo.applyMerge(idx, result)
+  if plan.refused("merge"):
+    result.refused = true
+    return
+  repo.applyMerge(idx, result, ours)
+
+proc refuseDirtyIndex*(repo: Repository, idx: Index, verb: string): bool =
+  ## A pick, a revert or a rebase step starts only from an index that matches
+  ## HEAD: the result is committed from the index, so anything staged would
+  ## be overwritten or swept into the commit (`sequencer.c:do_pick_commit`,
+  ## `index_differs_from`, and `error_dirty_index` for the words).  Returns
+  ## whether it refused; the caller says which command failed.
+  let head = repo.refs.resolveRef(headRef)
+  let tree = if head.found: repo.flatten(repo.peelTo(head.oid, otTree).oid)
+             else: TreeMap()
+  if idx.stagedChanges(tree).len == 0: return false
+  stderr.write "error: your local changes would be overwritten by " & verb & ".\n"
+  if repo.cfg.getBool("advice.commitBeforeMerge", true):
+    stderr.write "hint: commit your changes or stash them to proceed.\n"
+  true
 
 proc applyThreeWay*(repo: Repository, idx: Index, baseTree, theirTree: Oid,
-                    labelTheirs, verb: string): MergeResult =
+                    labelTheirs: string, ontoIndex = false): MergeResult =
   ## Replay one change on top of HEAD: merge `baseTree -> theirTree` into the
   ## tree HEAD names.  A pick, a revert and a rebase step are all this; they
   ## differ only in which two trees they hand it, and in what they do with the
   ## result afterwards.
-  let head = repo.refs.resolveRef(headRef)
+  ##
+  ## `ontoIndex` is `cherry-pick -n`, which merges into what the index holds
+  ## rather than into HEAD -- so staged changes, and earlier picks of the same
+  ## `-n` run, are kept (`sequencer.c:do_pick_commit` writes the index as a
+  ## tree and uses that as *ours*).
+  let ours = if ontoIndex: repo.writeTree(idx)
+             else: repo.peelTo(repo.refs.resolveRef(headRef).oid, otTree).oid
   repo.mergeIntoWorkTree(idx, repo.flatten(baseTree),
-                         repo.flatten(repo.peelTo(head.oid, otTree).oid),
+                         repo.flatten(ours),
                          repo.flatten(theirTree),
-                         MergeOpts(labelOurs: "HEAD", labelTheirs: labelTheirs),
-                         verb)
+                         MergeOpts(labelOurs: "HEAD", labelTheirs: labelTheirs))
 
 proc conflictAdvice*(repo: Repository, verb: string) =
   ## The `hint:` block every replay prints when it stops on a conflict: the

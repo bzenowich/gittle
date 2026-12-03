@@ -37,6 +37,7 @@
 ## what `checkout -f`, `switch --discard-changes` and `reset --hard` are for.
 
 import std/[algorithm, os, sets, strutils, tables]
+from std/posix import nil
 import dir, index, objects, oid, pathspec, repository, trees
 
 type
@@ -140,18 +141,37 @@ proc planTwoWay*(repo: Repository, idx: Index, oldTree, newTree: TreeMap,
   sort(result.staged)
   sort(result.untracked)
 
-proc removeWorkingPath*(repo: Repository, path: string) =
-  ## Delete a tracked file, and any directory it leaves empty.  git prunes
-  ## those because a checkout that left `a/b/c/` behind as three empty
-  ## directories would make the next `status` report a directory that is not
-  ## in any tree.
+proc isGitlink*(idx: Index, path: string): bool =
+  ## Is the index's entry for `path` -- at any stage -- a gitlink?  What
+  ## `removeWorkingPath` needs to know, asked before the entry is dropped.
+  for stage in 0 .. 3:
+    let i = idx.find(path, stage)
+    if i >= 0: return idx.entries[i].mode == modeGitlink
+  false
+
+proc removeWorkingPath*(repo: Repository, path: string,
+                        gitlink = false, warn = true): bool {.discardable.} =
+  ## Delete a tracked path from the working tree, and any directory it leaves
+  ## empty.  git prunes those because a checkout that left `a/b/c/` behind as
+  ## three empty directories would make the next `status` report a directory
+  ## that is not in any tree.
   ##
-  ## A gitlink is a *directory*, and an empty one goes the same way; one with
-  ## a submodule checked out into it stays, because the work inside it is not
-  ## this repository's to throw away.
-  discard tryRemoveFile(repo.workTreePath(path))
-  if dirExists(repo.workTreePath(path)):
-    try: removeDir(repo.workTreePath(path)) except OSError: discard
+  ## Never recursive, which is the point: this is `entry.c:remove_or_warn`,
+  ## an `rmdir` for a gitlink and an `unlink` for anything else.  A gitlink
+  ## with a repository checked out in it, or a tracked file that someone has
+  ## replaced with a directory of their own files, fails to go -- and that is
+  ## the right outcome, because what is inside is not this repository's to
+  ## throw away.  git warns and carries on (`wrapper.c:warn_if_unremovable`,
+  ## the same words), and the path is then simply untracked.  Already gone is
+  ## not a failure.  Returns whether the path is gone; with `warn` off the
+  ## caller reports a failure itself, from `errno`, which is left as it was.
+  let full = repo.workTreePath(path)
+  let rc = if gitlink: posix.rmdir(full.cstring) else: posix.unlink(full.cstring)
+  if rc != 0 and posix.errno != posix.ENOENT:
+    if not warn: return false
+    stderr.write "warning: unable to " & (if gitlink: "rmdir" else: "unlink") &
+                 " '" & path & "': " & $posix.strerror(posix.errno) & "\n"
+    return false
   var dir = parentDir(path)
   while dir.len > 0:
     let full = repo.workTreePath(dir)
@@ -160,6 +180,7 @@ proc removeWorkingPath*(repo: Repository, path: string) =
     if not empty: break
     try: removeDir(full) except OSError: break
     dir = parentDir(dir)
+  true
 
 proc writeWorkingPath*(repo: Repository, path: string, v: Version) =
   ## Put one blob into the working tree, with its recorded mode.
@@ -208,7 +229,7 @@ proc applyPlan*(repo: Repository, idx: Index, plan: Plan, newTree: TreeMap,
   ## and the files left alone -- it is the plumbing half of a checkout -- and
   ## the entry it writes has no stat data, because no file matches it.
   for path in plan.remove:
-    if toWorkTree: repo.removeWorkingPath(path)
+    if toWorkTree: repo.removeWorkingPath(path, idx.isGitlink(path))
     discard idx.removePath(path)
   for path in plan.take:
     let v = newTree[path]
@@ -246,6 +267,55 @@ proc refused*(plan: Plan, verb: string): bool =
     result = true
     stderr.write "error: " & lost & verb & ":\n\t" & paths.join("\n\t") &
                  "\n" & advice & " you " & doing & ".\nAborting\n"
+
+proc stagedChanges*(idx: Index, tree: TreeMap): seq[string] =
+  ## Every path where the index is not `tree`, sorted: what is staged, when
+  ## `tree` is HEAD's.  An unmerged path counts once.
+  ##
+  ## The question `merge`, `cherry-pick` and `revert` ask before they start
+  ## (`read-cache.c:repo_index_has_changes`, `sequencer.c:do_pick_commit`):
+  ## a three-way merge builds its result in the index, so anything staged
+  ## there would be overwritten by the result, or folded into the commit.
+  var seen: HashSet[string]
+  for e in idx.entries:
+    if e.path in seen: continue
+    if e.stage != 0 or tree.getOrDefault(e.path) !=
+         Version(mode: canonMode(e.mode), oid: e.oid):
+      seen.incl e.path
+      result.add e.path
+  for path in tree.keys:
+    if path notin seen and not idx.isTracked(path): result.add path
+  sort(result)
+
+proc requireCleanWorkTree*(repo: Repository, idx: Index, head: TreeMap,
+                           action: string): bool =
+  ## `rebase` and `pull --rebase` refuse to start with anything uncommitted,
+  ## staged or not (`wt-status.c:require_clean_work_tree`, the same two
+  ## errors and the same hint).  Returns whether it refused.  Stricter than
+  ## the two-way check because a rebase moves HEAD through many commits, and
+  ## a change carried across every one of them would have nowhere to land.
+  ## Untracked files and gitlinks do not count (`ignore_submodules`).
+  var unstaged = false
+  for e in idx.entries:
+    if e.mode == modeGitlink: continue
+    if e.stage != 0 or not repo.workingMatches(idx, e.path):
+      unstaged = true
+      break
+  if unstaged:
+    stderr.write "error: cannot " & action & ": You have unstaged changes.\n"
+  var staged = false
+  for path in idx.stagedChanges(head):
+    if versionOf(idx, path).mode != modeGitlink and
+       head.getOrDefault(path).mode != modeGitlink:
+      staged = true
+      break
+  if staged:
+    stderr.write(if unstaged: "error: additionally, your index contains " &
+                              "uncommitted changes.\n"
+                 else: "error: cannot " & action &
+                       ": Your index contains uncommitted changes.\n")
+  result = unstaged or staged
+  if result: stderr.write "error: Please commit or stash them.\n"
 
 proc checkoutPaths*(repo: Repository, idx: Index, source: TreeMap,
                     ps: Pathspec, toWorktree, toIndex: bool,
@@ -364,7 +434,7 @@ proc resetWorkTree*(repo: Repository, idx: Index, tree: TreeMap) =
     # leave the file behind as a mysterious untracked one.
     if known.len == 0 or known[^1] != e.path: known.add e.path
   for path in known:
-    if path notin tree: repo.removeWorkingPath(path)
+    if path notin tree: repo.removeWorkingPath(path, idx.isGitlink(path))
   for path, v in tree:
     if modeType(v.mode) == otCommit:
       createDir(repo.workTreePath(path))

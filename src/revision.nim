@@ -59,7 +59,7 @@
 
 import std/[algorithm, os, sequtils, strutils]
 import cli
-import ident, index, objects, oid, pathspec, refs, repository, revwalk, util
+import glob, ident, index, objects, oid, pathspec, refs, repository, revwalk, util
 
 # ---------------------------------------------------------------------------
 # Refusing a syntax, as opposed to failing to resolve one
@@ -453,10 +453,19 @@ proc addPseudo*(repo: Repository, which: RevPseudo, pattern: string,
   ## `--all`, `--branches[=<glob>]`, `--tags`, `--remotes`.  Only refs that
   ## peel to a commit take part: `--all` on a repository with a tag of a blob
   ## must not fail (`revision.c:handle_one_ref`).
+  ##
+  ## A pattern is a glob over the **full** name, prefix included, matched
+  ## with no pathname flag so that `*` crosses `/`; one with no glob
+  ## character names a directory, `--branches=topic` meaning `topic/*`
+  ## and not the branch `topic` (`refs.c:refs_for_each_glob_ref_in`).
+  var want = ""
+  if pattern.len > 0:
+    want = pseudoPrefix[which] & pattern
+    if not pattern.anyIt(it in {'*', '?', '[', '\\'}):   # has_glob_specials
+      if not want.endsWith('/'): want.add '/'
+      want.add '*'
   for r in repo.refs.allRefs(pseudoPrefix[which]):
-    let short = r.name[pseudoPrefix[which].len .. ^1]
-    if pattern.len > 0 and not short.contains(pattern) and
-       not short.startsWith(pattern): continue
+    if want.len > 0 and not globMatch(want, r.name): continue
     let (found, _, oid) = repo.refs.resolveRef(r.name)
     if not found: continue
     # A ref that does not lead to a commit -- a tag of a blob -- is silently
@@ -602,6 +611,8 @@ type RevInput* = object
   seenDashDash*: bool
   maxCount*, skip*: int
   reverse*, leftRight*, count*, objects*: bool
+  inputGiven: bool       ## a revision or a ref option was seen, even one
+                         ## that matched nothing (`revs->rev_input_given`)
 
 proc initRevInput*(): RevInput = RevInput(maxCount: -1)
 
@@ -687,12 +698,13 @@ proc applyWalkOpt*(w: RevWalk, ri: var RevInput, k, v: string): bool =
         let key = if eq > 0: line[2 ..< eq] else: line[2 .. ^1]
         if w.applyWalkOpt(ri, key, (if eq > 0: line[eq + 1 .. ^1] else: "")):
           continue
-      discard repo.addRevArg(line, ri.notMode, ri.points)
+      if repo.addRevArg(line, ri.notMode, ri.points): ri.inputGiven = true
   of "all", "branches", "tags", "remotes":
+    ri.inputGiven = true   # `revision.c:init_all_refs_cb`
     for kind, name in pseudoOpt:
       if name == "--" & k: repo.addPseudo(kind, v, ri.notMode, ri.points)
-  of "n": ri.maxCount = parseInt(v)
-  of "skip": ri.skip = parseInt(v)
+  of "n": ri.maxCount = intArg(v)
+  of "skip": ri.skip = intArg(v)
   of "since": w.maxAge = parseTimestamp(v)
   of "until": w.minAge = parseTimestamp(v)
   of "no-walk":
@@ -713,7 +725,9 @@ proc addRevisionArg*(w: RevWalk, ri: var RevInput, arg: string) =
   if ri.seenDashDash or ri.pathsStarted:
     ri.specs.add arg
     return
-  if w.repo.addRevArg(arg, ri.notMode, ri.points): return
+  if w.repo.addRevArg(arg, ri.notMode, ri.points):
+    ri.inputGiven = true
+    return
   failIf(arg.len > 0 and arg[0] == '^', "bad revision '" & arg & "'")
   ri.pathsStarted = true
   failAmbiguous(w.repo, arg)
@@ -725,7 +739,11 @@ proc finishRevInput*(w: RevWalk, ri: var RevInput, defaultHead = true) =
   ## `log` with no revision starts at HEAD; `rev-list` does not -- git sets
   ## that default per command (`revs->def`), and `rev-list --objects` with no
   ## revision therefore lists nothing rather than the whole of HEAD.
-  if defaultHead and (ri.points.len == 0 or ri.points.allIt(it.uninteresting)):
+  ##
+  ## Only when *nothing* was asked for (`revision.c:setup_revisions`, `def`
+  ## applies when `!rev_input_given`): `log ^v1.0` and a `--branches=x`
+  ## that matches no branch both print nothing, not HEAD's history.
+  if defaultHead and not ri.inputGiven:
     let h = w.repo.refs.resolveRef(headRef)
     failIf(not h.found,
            "your current branch '" & w.repo.headRefName &

@@ -124,7 +124,7 @@ proc cmdRevParse*(c: Ctx, args: seq[string]): int =
       # `--short` implies `--verify`: an abbreviation is only meaningful for
       # one object, so git refuses to print several (`builtin/rev-parse.c`).
       verify = true
-      shortLen = if arg.contains('='): parseInt(arg[arg.find('=') + 1 .. ^1])
+      shortLen = if arg.contains('='): abbrevArg(arg[arg.find('=') + 1 .. ^1])
                  else: c.repo.autoAbbrev
       shortLen = clamp(shortLen, minAbbrev, OidHexLen)
       continue

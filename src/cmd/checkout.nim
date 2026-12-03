@@ -238,7 +238,7 @@ proc doRestore(c: Ctx, source: string, sourceGiven: bool, specs: seq[string],
   # keeps its stages -- the conflict is still unresolved, and the index is
   # where that is recorded.
   for path in drop:
-    repo.removeWorkingPath(path)
+    repo.removeWorkingPath(path, idx.isGitlink(path))
     inc matched
     inc n
   if matched == 0:

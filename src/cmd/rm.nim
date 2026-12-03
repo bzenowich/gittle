@@ -129,12 +129,27 @@ proc cmdRm*(c: Ctx, argv: seq[string]): int =
     for kind in Refusal: errs = report(kind, group[kind]) or errs
     if errs: return 1
 
+  var gitlinks: seq[string]       # asked before the entries go
   for path in paths:
-    if not quiet: echo "rm '" & path & "'"
+    if idx.isGitlink(path): gitlinks.add path
+  # Buffered, not `echo`: git's lines sit in stdio until exit, so a removal
+  # that dies below prints its `fatal:` *before* them, and so must this.
+  for path in paths:
+    if not quiet: stdout.write "rm '" & path & "'\n"
     discard idx.removePath(path)
   if dryRun: return 0
 
+  # Never recursive (`removeWorkingPath`): a tracked file that is now a
+  # directory of someone's files stays.  If the *first* path cannot be
+  # removed, nothing has happened yet and the whole command is abandoned
+  # with the index unwritten; after one success it is committed to and
+  # later failures are silent (`builtin/rm.c:cmd_rm`, the `removed` flag).
   if not cached:
-    for path in paths: repo.removeWorkingPath(path)
+    var removed = false
+    for path in paths:
+      if repo.removeWorkingPath(path, path in gitlinks, warn = false):
+        removed = true
+      elif not removed:
+        fail("gittle rm: '" & path & "': " & $strerror(errno))
   idx.writeIndex()
   0

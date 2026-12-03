@@ -16,8 +16,8 @@
 ## have diverged, refuse rather than pick (`builtin/pull.c`, "divergent").
 
 import std/[os, strutils]
-import ../cli, ../oid, ../remotes, ../repository, ../revision, ../revwalk,
-       ../util
+import ../cli, ../index, ../objects, ../oid, ../refs, ../remotes,
+       ../repository, ../revision, ../revwalk, ../util, ../worktree
 import fetch as cmdfetch
 import merge as cmdmerge
 import rebase as cmdrebase
@@ -40,6 +40,14 @@ proc cmdPull*(c: Ctx, args: seq[string]): int =
   for (k, v) in o.occurrences:
     if k == "rebase": (rebase = v != "false"; chosen = true)
     elif k == "no-rebase": (rebase = false; chosen = true)
+  # `--rebase` refuses an unclean tree before anything is fetched, and as a
+  # fatal rather than rebase's own status 1 (`builtin/pull.c:cmd_pull`, which
+  # calls `require_clean_work_tree` with `gently` off).
+  if rebase:
+    let head = c.repo.refs.resolveRef(headRef)
+    if head.found and c.repo.requireCleanWorkTree(readIndex(c.repo.indexPath),
+         c.repo.flatten(c.repo.peelTo(head.oid, otTree).oid), "pull with rebase"):
+      exitWith(128)
   var opt = FetchOpts(reflogAction: ("pull " & args.join(" ")).strip())
   applyFetchOpts(o, opt)
   let positional = o.args

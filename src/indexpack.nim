@@ -218,11 +218,13 @@ proc resolveChildren(ix: Indexer, i: int, kind: ObjectType, data: string,
   for c in ix.refChildren.getOrDefault(ix.entries[i].oid):
     if not ix.entries[c].resolved: ix.resolveOne(c, kind, data, pending)
 
-proc appendObjects(ix: Indexer, objs: seq[GitObject]) =
+proc appendObjects(ix: Indexer, objs: seq[GitObject], first: int) =
   ## Write the missing bases onto the end of the pack, fix the object count in
   ## the header, and recompute the trailing checksum
   ## (`fixup_pack_header_footer`).  The file is rewritten in place, so the
-  ## mapping has to go and come back.
+  ## mapping has to go and come back.  `resolve` has already added them as
+  ## entries `first ..` with their names; what they lack is a place in the
+  ## file, which is filled in here.
   ix.map.close()
   ix.pack = nil
   var f: File
@@ -240,7 +242,7 @@ proc appendObjects(ix: Indexer, objs: seq[GitObject]) =
   # The count in the header changed, so the checksum over the file did too.
   var header = "PACK"
   header.put32 2'u32
-  header.put32 uint32(ix.entries.len + objs.len)
+  header.put32 uint32(ix.entries.len)
   f.setFilePos(0)
   f.write header
   f.setFilePos(0)
@@ -260,16 +262,16 @@ proc appendObjects(ix: Indexer, objs: seq[GitObject]) =
   f.close()
   ix.remap()
 
-  # And the new objects are entries like any other.
+  # And the new objects take their place in the file like any other entry.
   var at = oldSize - trailerLen
-  for o in objs:
+  for k in 0 ..< objs.len:
     let e = readEntryAt(ix.pack, ix.len, at, ix.path)
     let inflated = inflateEntryAt(ix.pack, ix.len, e)
     let endAt = e.dataAt + inflated.consumed
-    ix.byOffset[at] = ix.entries.len
-    ix.entries.add Entry(offset: at, endAt: endAt, kind: e.kind,
-                         crc: crc32(addr ix.pack[at], endAt - at),
-                         oid: hashObject(e.kind, inflated.data), resolved: true)
+    ix.byOffset[at] = first + k
+    ix.entries[first + k].offset = at
+    ix.entries[first + k].endAt = endAt
+    ix.entries[first + k].crc = crc32(addr ix.pack[at], endAt - at)
     at = endAt
 
 proc resolve(ix: Indexer, fixThin: bool,
@@ -280,34 +282,50 @@ proc resolve(ix: Indexer, fixThin: bool,
   var pending = 0
   for e in ix.entries:
     if not e.resolved: inc pending
-  while true:
-    ix.buildChildLists()
-    for i in 0 ..< ix.entries.len:
-      if ix.entries[i].resolved and not ix.entries[i].kind.isDelta:
-        ix.resolveChildren(i, ix.entries[i].kind, ix.objectAt(i), pending)
-    if pending == 0: return
+  ix.buildChildLists()
+  for i in 0 ..< ix.entries.len:
+    if ix.entries[i].resolved and not ix.entries[i].kind.isDelta:
+      ix.resolveChildren(i, ix.entries[i].kind, ix.objectAt(i), pending)
+  if pending == 0: return
 
-    # What is left is a thin pack: deltas against objects the sender assumed
-    # we already had.  Collect the ones we do have and append them.
-    failIf(not fixThin or findExternal == nil,
-           "this is a thin pack (" & $pending & " deltas against objects it did " &
-           "not send): index it with --fix-thin, in a repository that has the bases")
-    var wanted: seq[Oid]
-    var seen: Table[Oid, bool]
+  # What is left is a thin pack: deltas against objects the sender assumed
+  # we already had.  git completes it one base at a time, in pack order
+  # (`builtin/index-pack.c:fix_unresolved_deltas`): take the first ref-delta
+  # still unresolved, append its base from the repository, resolve everything
+  # that hangs off it, and go on to the next one *still* unresolved.  The
+  # order is not a detail.  A base the sender left out may also be what a
+  # delta further on in the pack produces, and collecting every missing name
+  # up front would append that object as well as resolve it -- the same
+  # object twice -- or demand it of the repository when the pack itself
+  # supplies it.  It also fixes where each base lands, which the `.idx`
+  # records, so asking in any other order would not be byte-identical.
+  failIf(not fixThin or findExternal == nil,
+         "this is a thin pack (" & $pending & " deltas against objects it did " &
+         "not send): index it with --fix-thin, in a repository that has the bases")
+  let first = ix.entries.len
+  var objs: seq[GitObject]
+  var missing: seq[Oid]
+  for i in 0 ..< first:
+    if ix.entries[i].resolved or ix.entries[i].kind != otRefDelta: continue
+    let base = ix.entries[i].baseOid
+    let got = findExternal(base)
+    if got.kind == otBad:
+      missing.add base   # perhaps a later delta in the pack produces it
+      continue
+    # An entry with a name and no place in the file yet: `appendObjects`
+    # gives it one.  Its offset of -1 is no ofs-delta's base.
+    objs.add got
+    ix.entries.add Entry(offset: -1, kind: got.kind, oid: base, resolved: true)
+    ix.resolveChildren(ix.entries.high, got.kind, got.data, pending)
+  if pending > 0:
+    var have: HashSet[Oid]
     for e in ix.entries:
-      if e.resolved or e.kind != otRefDelta: continue
-      if ix.byOid.hasKey(e.baseOid) or seen.hasKey(e.baseOid): continue
-      seen[e.baseOid] = true
-      wanted.add e.baseOid
-    var objs: seq[GitObject]
-    for o in wanted:
-      let got = findExternal(o)
-      failIf(got.kind == otBad,
-             "packfile is missing the delta base " & $o &
+      if e.resolved: have.incl e.oid
+    for o in missing:
+      failIf(o notin have, "packfile is missing the delta base " & $o &
              ", and this repository does not have it either")
-      objs.add got
-    failIf(objs.len == 0, "packfile has " & $pending & " unresolved deltas")
-    ix.appendObjects(objs)
+    fail("packfile has " & $pending & " unresolved deltas")
+  ix.appendObjects(objs, first)
 
 # ---------------------------------------------------------------------------
 # Writing the index

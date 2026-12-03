@@ -173,7 +173,13 @@ proc replay(c: Ctx, st0: State, quiet, verbose: bool): int =
                      else: nullOid
     let res = repo.applyThreeWay(idx, parentTree, cm.tree,
                 repo.uniqueAbbrev(pick, repo.autoAbbrev) & " (" &
-                subject(cm.message) & ")", "rebase")
+                subject(cm.message) & ")")
+    if res.refused:
+      # Only an untracked file in the way can get here -- the tree was clean
+      # when the rebase started.  git stops the rebase at this pick; gittle
+      # still gives up the way `merge` does (recorded as not yet matched).
+      stderr.write "Merge with strategy ort failed.\n"
+      return 2
     reportMerge(res)
     idx.writeIndex()
     if res.conflicts > 0:
@@ -312,6 +318,13 @@ proc cmdRebase*(c: Ctx, argv: seq[string]): int =
   let upstream = repo.resolveCommittish(upstreamName)
   let ontoName = if onto.len > 0: onto else: upstreamName
   let ontoOid = repo.resolveCommittish(ontoName)
+  # Before "is up to date", as git checks it (`builtin/rebase.c`, after the
+  # upstream is resolved and before `can_fast_forward`).
+  let head0 = repo.refs.resolveRef(headRef)
+  if repo.requireCleanWorkTree(idx, (if head0.found:
+       repo.flatten(repo.peelTo(head0.oid, otTree).oid) else: TreeMap()),
+       "rebase"):
+    return 1
 
   # Nothing to do: the branch already contains everything `onto` does, so
   # replaying would put every commit back where it is
@@ -346,7 +359,11 @@ proc cmdRebase*(c: Ctx, argv: seq[string]): int =
   let plan = repo.planTwoWay(idx, repo.flatten(repo.peelTo(head.oid, otTree).oid),
                              repo.flatten(repo.peelTo(ontoOid, otTree).oid),
                              force = false)
-  if plan.refused("rebase"): return 1
+  if plan.refused("checkout"):
+    # The detach is a checkout, and git's refusal says so
+    # (`builtin/rebase.c`, `reset_head` with `RESET_HEAD_DETACH`).
+    stderr.write "error: could not detach HEAD\n"
+    return 1
   repo.writeState("ORIG_HEAD", $branchTip & "\n")
   repo.applyPlan(idx, plan, repo.flatten(repo.peelTo(ontoOid, otTree).oid))
   idx.writeIndex()

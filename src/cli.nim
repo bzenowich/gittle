@@ -107,6 +107,9 @@ type
     key*: string         ## what the command asks for it by
     arg*: string         ## the placeholder in the usage line, `<upstream>`
     help*: string        ## one line of usage; for `okRefused`, the reason
+    noValue*: string     ## `okOptValue`: what a long option given without
+                         ## `=` records, when that must differ from `--opt=`
+                         ## (`--pretty` is medium, `--pretty=` is empty)
 
   Opts* = object
     ## One parse: every option occurrence in order, and the positionals.
@@ -116,13 +119,14 @@ type
     dashDashAt*: int       ## how many positionals came before it; -1 if none
     use*: string           ## the usage text, for the command's own refusals
 
-proc opt*(names: string, kind = okFlag, key = "", arg = "", help = ""): Opt =
+proc opt*(names: string, kind = okFlag, key = "", arg = "", help = "",
+          noValue = ""): Opt =
   ## One row.  `names` is `-l|--list`; the key defaults to the first long
   ## name without its dashes, or the short letter when there is no long one,
   ## so `opt("-q|--quiet")` is asked for as `"quiet"` and `opt("-D")` as
   ## `"D"`.
   result = Opt(names: names.split('|'), kind: kind, key: key, arg: arg,
-               help: help)
+               help: help, noValue: noValue)
   if result.key.len == 0:
     for n in result.names:
       if n.startsWith("--"): (result.key = n[2 .. ^1]; break)
@@ -148,6 +152,35 @@ proc vals*(o: Opts, key: string): seq[string] =
   ## Every value given, for the options that accumulate (`-m`, `-e`).
   for s in o.seen:
     if s.key == key: result.add s.value
+
+# An option value is a string; the commands that want a number ask one of
+# these two, because git reads numbers two ways and a value it accepts must
+# not be one gittle crashes on (or the other way round).
+
+proc intArg*(v: string, msg = ""): int =
+  ## A count, read as strictly as `git-compat-util.h:strtol_i` reads one:
+  ## leading blanks and a sign, then digits and nothing else.  Anything else
+  ## fails with `msg`, by default `revision.c:parse_count`'s wording -- the
+  ## other wordings are the option parsers' (`parse-options.c`, `diff.c`),
+  ## passed in by the command whose option it is.
+  let t = v.strip(trailing = false)
+  let digitsAt = if t.len > 0 and t[0] in {'+', '-'}: 1 else: 0
+  if t.len > digitsAt and t[digitsAt .. ^1].allCharsInSet(Digits):
+    try: return parseInt(t) except ValueError: discard  # out of range
+  fail(if msg.len > 0: msg else: "'" & v & "': not an integer")
+
+proc abbrevArg*(v: string): int =
+  ## `--abbrev=<n>` / `--short=<n>`, read as git reads them (`revision.c`,
+  ## `builtin/rev-parse.c`, `diff.c`): `strtoul`, so the leading digits count
+  ## and anything after them is ignored -- `x` is 0 -- and the result is
+  ## clamped to the 4 to 40 an abbreviation can be (`MINIMUM_ABBREV`).
+  var i = 0
+  while i < v.len and v[i] in Whitespace: inc i
+  var n = 0
+  while i < v.len and v[i] in Digits and n < 1000:
+    n = n * 10 + ord(v[i]) - ord('0')
+    inc i
+  clamp(n, 4, 40)
 
 iterator occurrences*(o: Opts): tuple[key, value: string] =
   ## In command-line order, for the families whose meaning depends on it.
@@ -241,7 +274,7 @@ proc parse*(spec: openArray[Opt], argv: openArray[string], cmd, synopsis: string
           result.record(k, name, argv[i])
           inc i
       of okOptValue:
-        result.record(k, name, if eq > 0: a[eq + 1 .. ^1] else: "")
+        result.record(k, name, if eq > 0: a[eq + 1 .. ^1] else: table[k].noValue)
       of okOptNext:
         if eq > 0: result.record(k, name, a[eq + 1 .. ^1])
         elif i < argv.len and (argv[i].len == 0 or argv[i][0] != '-'):

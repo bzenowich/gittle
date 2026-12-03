@@ -22,7 +22,7 @@
 ## fetch: `rev-list --objects HEAD ^origin/main` is exactly the set of objects
 ## the other side is missing.
 
-import std/[sets, strutils]
+import std/sets
 import ../cli, ../objects, ../oid, ../pretty, ../repository, ../revision,
        ../revwalk, ../util
 
@@ -36,6 +36,7 @@ const
     opt("--abbrev", okValue, arg = "<n>", help = "abbreviate object IDs to <n> digits"),
     opt("--date", okValue, arg = "<format>", help = "the date format"),
     opt("--pretty|--format", okOptValue, key = "format", arg = "[=<format>]",
+        noValue = "medium",
         help = "print commits through a format, not as bare IDs"),
   ]
 
@@ -62,7 +63,7 @@ proc cmdRevList*(c: Ctx, args: seq[string]): int =
       case k
       of "parents": showParents = true
       of "oneline": (pretty = true; opts.kind = pkOneline; opts.abbrevCommit = true)
-      of "abbrev": abbrevLen = parseInt(v)
+      of "abbrev": abbrevLen = abbrevArg(v)
       of "date": opts.dateMode = parseDateMode(v)
       of "format": (pretty = true; parsePretty(v, opts))
       else: discard

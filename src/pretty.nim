@@ -35,7 +35,7 @@
 ## person's terminal and not another's is a compatibility bug in a tool whose
 ## output gets parsed.
 
-import std/[algorithm, strutils, times]
+import std/[strutils, times]
 import color, commitobj, ident, oid, objects, refs, repository, util
 export color
 
@@ -140,38 +140,51 @@ proc decorations(repo: Repository, o: Oid): seq[string] =
   ## The refs pointing at this commit, as `log --decorate` names them:
   ## `HEAD -> main`, `tag: v1.0`, `origin/main`.
   ##
+  ## Which refs: git's default filter, the namespaces that have a decoration
+  ## (`refs.c:ref_namespace`, `builtin/log.c:set_default_decoration_filter`)
+  ## -- branches, tags, remote-tracking refs and `refs/stash`.  A symbolic
+  ## ref counts as what it resolves to, so `origin/HEAD` sits beside
+  ## `origin/main` (`refs_for_each_ref` resolves).
+  ##
+  ## In which order: `HEAD` first, then the rest in **reverse** name order,
+  ## because `log-tree.c:add_name_decoration` prepends each ref as the
+  ## iteration meets it and `HEAD` is met last.  The branch `HEAD` points at
+  ## is not listed again; it becomes `HEAD -> main` (`format_decorations`).
+  ##
   ## An annotated tag decorates the commit it *peels to*, not the tag object,
-  ## which is why the peel happens here and not in the caller.
+  ## which is why the peel happens here and not in the caller; and anything
+  ## reached through a tag object is shown as `tag:`, whatever its namespace
+  ## (`add_ref_decoration`).
   let head = repo.refs.readRef(headRef)
   var headBranch = ""
   if head.found and head.isSymbolic: headBranch = head.symTarget
-  var branches, remotes, tags: seq[string]
+  var current = ""
   for r in repo.refs.allRefs():
+    var short = r.name
+    for ns in ["refs/heads/", "refs/tags/", "refs/remotes/"]:
+      if r.name.startsWith(ns): short = r.name[ns.len .. ^1]
+    if short == r.name and r.name != "refs/stash": continue
     var target = r.oid
-    if r.name.startsWith("refs/tags/"):
-      # A lightweight tag names the commit already; an annotated one names a
-      # tag object that has to be followed.
+    if r.isSymbolic:
+      let (found, _, t) = repo.refs.resolveRef(r.name)
+      if not found: continue
+      target = t
+    var tag = r.name.startsWith("refs/tags/")
+    if target != o:
       try:
         if repo.objectInfo(target).kind == otTag:
           target = repo.peelTo(target, otCommit).oid
+          tag = true
       except GittleError: discard
-      if target == o: tags.add "tag: " & r.name["refs/tags/".len .. ^1]
-    elif r.oid != o: continue
-    elif r.name.startsWith("refs/heads/"):
-      let short = r.name["refs/heads/".len .. ^1]
-      if r.name == headBranch: branches.insert("HEAD -> " & short, 0)
-      else: branches.add short
-    elif r.name.startsWith("refs/remotes/"):
-      remotes.add r.name["refs/remotes/".len .. ^1]
-    else:
-      branches.add r.name
+      if target != o: continue
+    if r.name == headBranch:
+      current = short
+      continue
+    result.insert((if tag: "tag: " else: "") & short, 0)
   # Detached HEAD points at an object directly and decorates as bare `HEAD`.
-  if headBranch.len == 0 and head.found and head.oid == o:
-    result.add "HEAD"
-  sort(tags)
-  result.add branches
-  result.add tags
-  result.add remotes
+  if current.len > 0: result.insert("HEAD -> " & current, 0)
+  elif headBranch.len == 0 and head.found and head.oid == o:
+    result.insert("HEAD", 0)
 
 # ---------------------------------------------------------------------------
 # Commit formatting
@@ -196,6 +209,11 @@ proc parsePretty*(spec: string, opts: var PrettyOpts) =
   ## `--pretty=<what>`.  The built-ins are a small closed set; anything with a
   ## `format:` or `tformat:` prefix is a user format, and a bare unknown word
   ## is refused rather than silently treated as one.
+  ##
+  ## An empty value is not the default: `--pretty=` and `--format=` are an
+  ## empty `tformat:` (`pretty.c:get_commit_format`, `!*arg`), which prints
+  ## no header at all -- only `--pretty` with no `=` is medium, and the
+  ## option rows say so with `noValue`.
   if spec.startsWith("format:"):
     opts.kind = pkFormat
     opts.format = spec["format:".len .. ^1]
@@ -204,7 +222,8 @@ proc parsePretty*(spec: string, opts: var PrettyOpts) =
     opts.format = spec["tformat:".len .. ^1]
   else:
     opts.kind = case spec
-      of "", "medium": pkMedium
+      of "": pkTFormat
+      of "medium": pkMedium
       of "oneline": pkOneline
       of "full": pkFull
       of "fuller": pkFuller
@@ -373,6 +392,7 @@ proc formatOne*(repo: Repository, o: Oid, c: Commit, opts: PrettyOpts,
 
   case opts.kind
   of pkFormat, pkTFormat:
+    if opts.format.len == 0: return     # not even the terminator (`show_log`)
     result = expandFormat(repo, o, c, opts.format, opts)
     # `format:` *separates* records and `tformat:` *terminates* them.  The
     # whole visible difference is the final newline, which is why
@@ -433,6 +453,13 @@ proc formatOne*(repo: Repository, o: Oid, c: Commit, opts: PrettyOpts,
   # a commit with an empty message print with no blank line under its headers.
   result = result.strip(leading = false)
   result.add "\n"
+
+func emptyFormat*(opts: PrettyOpts): bool =
+  ## `--format=` or `--pretty=format:`: a user format with nothing in it.  It
+  ## prints no record, no terminator, and no blank line before a diff
+  ## (`log-tree.c:commit_format_is_empty`) -- so `show --format= --stat` is
+  ## the stat alone.  A `format:` one still *separates* entries.
+  opts.kind in {pkFormat, pkTFormat} and opts.format.len == 0
 
 func entrySeparator*(kind: PrettyKind, nulTerminate = false): string =
   ## What goes *between* two rendered commits.  The formats that terminate

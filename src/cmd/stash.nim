@@ -162,13 +162,33 @@ proc doPush(c: Ctx, message: string, includeUntracked, quiet: bool,
   failIf(not head.found,
          "You do not have the initial commit yet")
   let ps = parsePathspec(specs, repo.prefix)
+  # Every item has to name something the index has -- unless `-u`, where an
+  # untracked file is a fair target.  git quotes the item in its
+  # prefix-origin spelling and fails without stashing anything
+  # (`builtin/stash.c:do_push_stash`, `report_path_error`).
+  if not includeUntracked and specs.len > 0:
+    var known: seq[string]
+    for e in idx.entries: known.add e.path
+    let missed = ps.firstUnmatched(known, origin = true)
+    if missed.len > 0:
+      stderr.write "error: pathspec '" & missed &
+                   "' did not match any file(s) known to gittle\n" &
+                   "Did you forget to 'gittle add'?\n"
+      return 128
 
   let headTree = repo.peelTo(head.oid, otTree).oid
+  let headMap = repo.flatten(headTree)
   let indexTree = repo.writeTree(idx)
   let work = repo.workTree(idx, ps)
   let untracked = if includeUntracked: repo.untrackedTree(idx, ps)
                   else: (nullOid, newSeq[string]())
-  if indexTree == headTree and not work.dirty and untracked.oid.isNull:
+  # "Changes" means changes *the pathspec reaches*: a staged edit elsewhere
+  # is not a reason to stash, and is not stashed (`check_changes_tracked_files`
+  # limits both of its diffs to the pathspec).
+  var staged = false
+  for path in idx.stagedChanges(headMap):
+    if ps.matches(path): (staged = true; break)
+  if not staged and not work.dirty and untracked.oid.isNull:
     if not quiet: echo "No local changes to save"
     return 0
 
@@ -204,7 +224,6 @@ proc doPush(c: Ctx, message: string, includeUntracked, quiet: bool,
   # removed here and nowhere else -- they are not tracked, so no tree update
   # would take them away.
   for path in untracked.paths: discard tryRemoveFile(repo.workTreePath(path))
-  let headMap = repo.flatten(headTree)
   if specs.len > 0:
     # A pathspec restores only what it names, and leaves everything else --
     # staged or not -- exactly as it is.  git spells this as `add` followed by
@@ -220,7 +239,7 @@ proc doPush(c: Ctx, message: string, includeUntracked, quiet: bool,
         repo.writeWorkingPath(path, headMap[path])
         repo.applyToIndex(idx, path, headMap[path])
       else:
-        repo.removeWorkingPath(path)
+        repo.removeWorkingPath(path, idx.isGitlink(path))
         discard idx.removePath(path)
   else:
     repo.resetWorkTree(idx, headMap)
@@ -254,10 +273,13 @@ proc doApply(c: Ctx, name: string, drop, quiet: bool): int =
   let res = repo.mergeIntoWorkTree(idx,
                                    repo.flatten(repo.peelTo(st.base, otTree).oid),
                                    repo.flatten(ours),
-                                   repo.flatten(st.workTree), opts, "stash")
+                                   repo.flatten(st.workTree), opts)
   reportMerge(res)
 
-  if res.conflicts == 0:
+  # A refused merge has changed nothing, and git carries on regardless to the
+  # untracked files and the `status` listing, then fails with 128 and keeps
+  # the entry (`builtin/stash.c:do_apply_stash`, `goto restore_untracked`).
+  if res.conflicts == 0 and not res.refused:
     # Put the index back to what it was, except for paths it did not have:
     # a file the stash introduced has no unstaged version to fall back to
     # (`builtin/stash.c:unstage_changes_unless_new`).
@@ -278,7 +300,8 @@ proc doApply(c: Ctx, name: string, drop, quiet: bool): int =
       repo.writeWorkingPath(path, v)
   idx.writeIndex()
 
-  if res.conflicts == 0 and drop and pos >= 0: repo.dropEntry(pos)
+  if res.conflicts == 0 and not res.refused and drop and pos >= 0:
+    repo.dropEntry(pos)
   if not quiet:
     # git reports the result by running `status`, conflict or not: what the
     # user needs next is the list of what has landed and what has not.
@@ -287,10 +310,10 @@ proc doApply(c: Ctx, name: string, drop, quiet: bool): int =
     stdout.write longStatus(s, umNormal, (if repo.cfg.getBool("status.relativePaths", true):
                                repo.prefix else: ""))
     stdout.flushFile()
-  if res.conflicts > 0:
+  if res.conflicts > 0 or res.refused:
     # Not dropped: the entry is the only copy of the work that did not apply.
     if drop: echo "The stash entry is kept in case you need it again."
-    return 1
+    return (if res.refused: 128 else: 1)
   if drop and pos >= 0:
     echo "Dropped " & (if name.len > 0: name else: stashRef & "@{0}") &
          " (" & $oid & ")"

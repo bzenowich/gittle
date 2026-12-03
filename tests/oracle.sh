@@ -664,6 +664,35 @@ diff <(git config --file "$WORK/hand.config" --list) \
   || { bad "config parser"; diff <(git config --file "$WORK/hand.config" --list) \
        <("$GITTLE" config --file "$WORK/hand.config" list) | head -8; }
 
+# Continuations, as `config.c:parse_value` reads them: the next line is part
+# of the value even when it starts with name characters (it was once taken
+# for a variable and refused); a quote stays open across the join; blanks
+# before the backslash and at the start of the next line are kept once the
+# value has begun; a backslash inside a comment continues nothing; and a
+# continued value is replaced or removed whole by `set` and `unset`.
+printf '[a]\n\tx = one \\\ntwo\n\ty = "q \\\n  r" ; c\n\tz = a  \\\n   b   # c \\\nw=1\n\tv = "" lead\n\tu = a ; c \\\n\tt = x\\\n\n\tk = "a\\"b" \\\n  c\n[b]\n\tlast = end\\\n' \
+  > "$WORK/cont.config"
+diff <(git config --file "$WORK/cont.config" --list 2>&1; echo "rc=$?") \
+     <("$GITTLE" config --file "$WORK/cont.config" list 2>&1; echo "rc=$?") >/dev/null \
+  && ok || { bad "config continuations"; diff <(git config --file "$WORK/cont.config" --list 2>&1) \
+             <("$GITTLE" config --file "$WORK/cont.config" list 2>&1) | head -8; }
+cp "$WORK/cont.config" "$WORK/cont-git.config"; cp "$WORK/cont.config" "$WORK/cont-gittle.config"
+for t in git gittle; do
+  T=git; [ $t = gittle ] && T="$GITTLE"
+  $T config --file "$WORK/cont-$t.config" a.x NEW
+  $T config --file "$WORK/cont-$t.config" --unset a.z
+  $T config --file "$WORK/cont-$t.config" --unset a.k
+done
+cmp -s "$WORK/cont-git.config" "$WORK/cont-gittle.config" && ok \
+  || { bad "config set/unset over a continued value"
+       diff "$WORK/cont-git.config" "$WORK/cont-gittle.config" | head -8; }
+# A quote may not stay open across a plain newline.
+printf '[a]\n\ts = "open\\\n\n' > "$WORK/cont-bad.config"
+git config --file "$WORK/cont-bad.config" --list >/dev/null 2>&1; a=$?
+"$GITTLE" config --file "$WORK/cont-bad.config" list >/dev/null 2>&1; b=$?
+check "config unterminated quote refused" "$a" "$b"
+report "config continuations" "parse_value's rules, and set/unset over them"
+
 # ===========================================================================
 # Phase 3 -- the index and trees
 # ===========================================================================
@@ -1083,6 +1112,47 @@ git -C "$WORK/h2" fsck --strict >/dev/null 2>&1 && ok || bad "fsck after interle
 check "interleaved history length" "11" "$(git -C "$WORK/h2" rev-list --count HEAD)"
 report "commit" "9 commits either way, identical objects, reflogs and index"
 
+# Every date spelling, through GIT_AUTHOR_DATE and --date, in a zone that is
+# not UTC: the offset written in the date is the one recorded (R1 -- it is
+# part of the commit's bytes), and only a date with no zone takes the local
+# one, at that date (`date.c:parse_date_basic`).  The same commands in two
+# copies must leave the same commit.
+DT="$WORK/dates"; dt_ok=1; ndt=0
+for d in "$DT/a" "$DT/b"; do rm -rf "$d"; git init -q "$d"; done
+while IFS= read -r spelling; do
+  ndt=$((ndt+1))
+  a=$(cd "$DT/a" && TZ=America/New_York GIT_AUTHOR_DATE="$spelling" git commit -q \
+        --allow-empty -m x 2>&1 && TZ=America/New_York git commit -q --allow-empty \
+        -m y --date="$spelling" 2>&1 && git cat-file -p HEAD~ && git cat-file -p HEAD)
+  b=$(cd "$DT/b" && TZ=America/New_York GIT_AUTHOR_DATE="$spelling" "$GITTLE" commit -q \
+        --allow-empty -m x 2>&1 && TZ=America/New_York "$GITTLE" commit -q --allow-empty \
+        -m y --date="$spelling" 2>&1 && git cat-file -p HEAD~ && git cat-file -p HEAD)
+  [ "$a" = "$b" ] || { dt_ok=0; echo "  date '$spelling': $(echo "$a" | grep ^author | head -1) | $(echo "$b" | grep ^author | head -1)"; }
+done <<'DATES'
+1112911993 -0700
+1112911993
+@1112911993
+@1112911993 +0200
+Thu, 07 Apr 2005 22:13:13 +0200
+Thu, 7 Apr 2005 22:13:13 GMT
+7 Apr 2005 22:13:13
+2005-04-07T22:13:13
+2005-04-07T22:13:13+0200
+2005-04-07T22:13:13+02:00
+2005-04-07T22:13:13-0700
+2005-04-07T22:13:13Z
+2005-04-07T22:13:13.123+0200
+2005-04-07T22:13+0530
+2005-04-07T9:13:13+02
+2005-04-07 22:13:13
+2005-04-07 22:13:13 -0700
+2005-04-07 22:13:13+0200
+2005-01-07T22:13:13
+2005-02-30T22:13:13+0200
+DATES
+[ $dt_ok = 1 ] && { ok; report "commit dates" "$ndt spellings, offsets as written"; } \
+               || bad "commit dates"
+
 # Refusals, with the exit status git uses.
 NT="$WORK/nothing"
 rm -rf "$NT"; git init -q "$NT"
@@ -1130,6 +1200,33 @@ diff <(cd "$HK2/a" && git commit -qam second 2>&1) \
 [ -z "$(ls "$HK2/b/.git" | grep next-index)" ] && ok \
   || bad "commit left a temporary index behind"
 report "hooks and editor" "pre-commit, --no-verify, commit-msg, \$GIT_EDITOR, GIT_INDEX_FILE"
+# Where a hook is found and run.  A relative `core.hooksPath` is relative to
+# the top of the working tree, where git has chdir'd before `hook.c:find_hook`
+# looks (so `.git/hooks` is the usual hooks directory, not `.git/.git/hooks`),
+# and the hook runs there even when the commit is made from a subdirectory.
+# The hook refuses and lists its cwd, so the comparison is of which hook ran,
+# and where, and that the commit did not happen.
+HK3="$WORK/hooks3"; hp_ok=1; nhp=0
+for d in "$HK3/a" "$HK3/b"; do
+  rm -rf "$d"; git init -q "$d"; mkdir -p "$d/.git/hooks" "$d/myhooks" "$d/sub"
+  printf '#!/bin/sh\necho "%s in: $(ls | tr "\\n" " ")"\nexit 1\n' default > "$d/.git/hooks/pre-commit"
+  printf '#!/bin/sh\necho "%s in: $(ls | tr "\\n" " ")"\nexit 1\n' mine > "$d/myhooks/pre-commit"
+  chmod +x "$d/.git/hooks/pre-commit" "$d/myhooks/pre-commit"
+  ( cd "$d" && echo a > sub/f && git add sub/f )
+done
+for hp in "" ".git/hooks" "myhooks"; do
+  for at in . sub; do
+    nhp=$((nhp+1))
+    for d in "$HK3/a" "$HK3/b"; do
+      if [ -n "$hp" ]; then git -C "$d" config core.hooksPath "$hp"; fi
+    done
+    a=$(cd "$HK3/a/$at" && git commit -qm x 2>&1; echo "rc=$?")
+    b=$(cd "$HK3/b/$at" && "$GITTLE" commit -qm x 2>&1; echo "rc=$?")
+    [ "$a" = "$b" ] || { hp_ok=0; echo "  core.hooksPath='$hp' from $at: $a | $b"; }
+  done
+done
+[ $hp_ok = 1 ] && { ok; report "hook lookup" "$nhp forms: core.hooksPath relative, from a subdirectory"; } \
+               || bad "hook lookup"
 
 # --------------------------------------------------------------------- log
 # The formatting vocabulary, enumerated against the reference repository.
@@ -1163,6 +1260,29 @@ for f in "--format=%h %t %p" \
 done
 [ $log_ok = 1 ] && { ok; report "log formats" "$nlog vocabularies over $LOGN commits"; } \
                 || bad "log formats"
+
+# A number that is not one.  git reads counts strictly (`revision.c:parse_count`,
+# `parse-options.c`, `diff.c`) and abbreviation lengths leniently (`strtoul`,
+# then clamped), so `log -n x` dies and `log --abbrev=x` is `--abbrev=4`.
+# Compared on stdout, the message without its prefix, and the exit status --
+# 128 either way, because gittle's usage errors are git's `die`s, not its 129.
+int_ok=1; nint=0
+for f in "rev-parse --short=x HEAD" "rev-parse --short=12x HEAD" \
+         "ls-tree --abbrev=x HEAD" "for-each-ref --count=x" \
+         "log -n x" "log -nx" "log --max-count=x" "log --skip=x" "log -3x" \
+         "log -n 1x" "log -n=3" "rev-list -n x HEAD" "reflog -n x" \
+         "log --abbrev=x -3 --format=%h" "log --abbrev=0 -3 --format=%h" \
+         "log --abbrev=9x -3 --format=%h" "show --abbrev=x -s --format=%h" \
+         "rev-list --abbrev=x -3 HEAD" "log --unified=x -1" "diff -Ux" "diff --stat=x"; do
+  nint=$((nint+1))
+  a=$(git -C "$REFREPO" $f 2>"$WORK/int.err" | md5sum; r=${PIPESTATUS[0]}; echo "rc=$(( r == 129 ? 128 : r ))"
+      head -1 "$WORK/int.err" | sed -e 's/^fatal: //' -e 's/^error: //')
+  b=$("$GITTLE" -C "$REFREPO" $f 2>"$WORK/int.err" | md5sum; echo "rc=${PIPESTATUS[0]}"
+      head -1 "$WORK/int.err" | sed -e 's/^gittle: //')
+  [ "$a" = "$b" ] || { int_ok=0; echo "  $f: $a | $b"; }
+done
+[ $int_ok = 1 ] && { ok; report "integer option values" "$nint forms, strict and lenient"; } \
+                || bad "integer option values"
 
 # Path limiting is history simplification, not a filter: a commit whose tree is
 # unchanged under the pathspec is skipped and only that parent is followed.
@@ -1382,7 +1502,9 @@ for f in "-p" "--stat" "--numstat" "--raw" "--name-only" \
          "--name-status" "-p --stat" "-p --oneline" "--stat --oneline" \
          "-p --format=%s" "-p --format=format:%s" "-p -U1" "-p -w" \
          "--stat --format=full" "--numstat -z" \
-         "-p --abbrev=12"; do
+         "-p --abbrev=12" "--stat --format=" "--name-only --pretty=format:" \
+         "--name-status --pretty=" "--raw --format=tformat:" "-s" \
+         "-s --format=%h" "--stat -s"; do
   nld=$((nld+1))
   # A patch's hunks may sit elsewhere than git's (docs/minimize.md §5, the
   # engine is diff(1)); the engine test checks them by applying them, so a
@@ -1398,7 +1520,9 @@ SHOWOBJ="HEAD $(git -C "$REFREPO" rev-parse HEAD~3) \
          v2.50.0 v1.0rc1"
 for f in "" "-s" "--stat" "--numstat" "-p --stat" "--oneline" "--name-status" \
          "--raw" "-U1" "--name-only" "--format=raw" \
-         "--format=full" "--format=fuller" "--format=%s"; do
+         "--format=full" "--format=fuller" "--format=%s" \
+         "--format= --stat" "--pretty=format: --name-only" "--pretty=" \
+         "-s --format="; do
   for obj in $SHOWOBJ; do
     nld=$((nld+1))
     case " $f " in *" -p"*|*" -U"*|"  "|*"-format"*|*"--oneline"*|*"--name"*)
@@ -1474,7 +1598,14 @@ status_all "type change"
 status_all "mode change"
 ( cd "$SR" && printf '*.log\n' > .gitignore && printf 'x\n' > q.log )
 status_all "ignore rules"
-[ $st_ok = 1 ] && { ok; report "status" "$nst combinations over 11 states"; } \
+# A nested repository is untracked content of the directories above it: a new
+# directory holding only one is `?? nested/`, and only `-uall` names the
+# repository itself -- as it does for one inside a tracked directory
+# (`dir.c:treat_directory`).
+( cd "$SR" && mkdir -p nested/inner sub/repo && git init -q nested/inner &&
+  git init -q sub/repo && printf 'x\n' > nested/inner/x )
+status_all "nested repositories"
+[ $st_ok = 1 ] && { ok; report "status" "$nst combinations over 12 states"; } \
                || bad "status"
 
 # ...and once over the reference repository itself, which the constructed
@@ -1666,7 +1797,7 @@ P6="$WORK/p6"; mkdir -p "$P6"
 p6norm(){ sed -e '/^hint:/d' -e 's/^fatal: //' -e 's/^gittle: //' -e "s/'git /'gittle /" \
               -e 's/^  git /  gittle /' -e 's/"git /"gittle /g' \
               -e 's/\tgit /\tgittle /' -e 's/ git add/ gittle add/' \
-              -e 's/known to git$/known to gittle/' \
+              -e 's/known to git$/known to gittle/' -e 's/^git rm: /gittle rm: /' \
               -e 's/^hint:   git /hint:   gittle /'; }
 
 # ro1 <expected-name> <args...> -- one read-only comparison, both tools, one
@@ -2035,7 +2166,16 @@ for a in "-n $RN HEAD" "-n $RN --topo-order HEAD" "-n $RN --date-order HEAD" \
          "--count v2.30.0..v2.31.0" \
          "--left-right --count v2.30.0...v2.31.0" \
          "-n 200 --since=2024-01-01 HEAD" "-n 200 --until=2020-01-01 HEAD" \
-         "-n 60 --topo-order $RP -- t/" "--count --all"; do
+         "-n 60 --topo-order $RP -- t/" "--count --all" \
+         "-n 100 --first-parent --parents HEAD -- Makefile" \
+         "--parents $RP -- diff.c" \
+         "--no-walk --branches=mast" "--no-walk --remotes=origin" \
+         "--no-walk --remotes=origin/ma*" "--no-walk --remotes=*a*" \
+         "--no-walk --tags=v2.4?.0" "--no-walk --tags=v2.45"; do
+  # `--parents` under a pathspec walks ahead of the queue when nothing is
+  # excluded (`revision.c:rewrite_one_1`), which reorders same-second
+  # siblings; `--first-parent` leaves a side parent unrewritten.  A ref
+  # glob with no glob character is a directory: `--tags=v2.45` is `v2.45/*`.
   fanjob ro1 rev-list $a
 done
 fanwait
@@ -2045,9 +2185,14 @@ for a in "--objects HEAD" "--objects --all" "--objects main ^side" \
          "--objects side ^main" "--objects --all --not main" \
          "--objects --all --not v1" "--objects v1" "--objects --tags" \
          "--objects HEAD --not HEAD~2" "--all" "--branches" "--tags" \
-         "--remotes" "--all --topo-order" "--all --date-order"; do
+         "--remotes" "--all --topo-order" "--all --date-order" \
+         "--parents HEAD -- c.txt" "--first-parent --parents HEAD -- c.txt" \
+         "--branches=s*" "--branches=side" "--branches=" "--tags=v*" \
+         "--tags=l" "--remotes=origin" "--remotes=*a*"; do
   p6ro rev-list $a
 done
+# Branches, tags, a remote-tracking ref and `HEAD -> main`: the decoration order.
+p6ro log --oneline --decorate --all
 [ $p6ok = 1 ] && { ok; report "rev-list" "$p6n option forms over real history"; } \
               || bad "rev-list"
 
@@ -2071,7 +2216,15 @@ for a in "-n 20 --oneline --topo-order" "-n 20 --oneline --date-order" \
          "-n 10 --oneline --since=2025-01-01" "-n 5 --parents --oneline" \
          "-n 5 --parents" "-n 20 --oneline --parents -- Makefile" \
          "--no-walk --oneline HEAD HEAD~3" "-n 8 --oneline --first-parent" \
-         "-n 5 --oneline --branches" "-n 5 --oneline --tags"; do
+         "-n 5 --oneline --branches" "-n 5 --oneline --tags" \
+         "-n 5 --oneline --remotes=origin/ma*" "-n 5 --oneline --branches=mast" \
+         "-n 3 --oneline --decorate" "-n 5 --oneline --decorate --all" \
+         "-n 3 --decorate --format=%h%d" "-n 3 --decorate --format=%D" \
+         "--oneline ^HEAD~3" "--oneline --tags=no-such"; do
+  # `--decorate` names `origin/HEAD` too, and in git's order: HEAD, then
+  # every other ref in reverse name order (`log-tree.c:add_name_decoration`).
+  # HEAD is the default only when no revision *or ref option* was given
+  # (`rev_input_given`): `^HEAD~3` alone, or a glob matching nothing, is empty.
   fanjob log_one $a
 done
 fanwait
@@ -2246,6 +2399,12 @@ PREP='rm a.txt'                        p6mut restore a.txt
 PREP='rm -r sub'                       p6mut restore sub
 PREP='echo z > c.txt'                  p6mut checkout side
 PREP='echo z > newfile.txt'            p6mut checkout side
+# Removing a tracked path is never recursive (`entry.c:remove_or_warn`): a
+# tracked file replaced by a directory of untracked files, and a gitlink with
+# a repository in it, survive with a warning and become untracked.
+P6DF='rm c.txt; mkdir c.txt; echo u > c.txt/u'
+P6GL='git init -q nest; echo x > nest/x; git update-index --add --cacheinfo 160000,1111111111111111111111111111111111111111,nest'
+PREP=$P6DF p6mut checkout -f HEAD~1
 unset PREP
 [ $p6ok = 1 ] && { ok; report "checkout/switch/restore" "$p6n switches and restores, clean and dirty"; } \
               || bad "checkout/switch/restore"
@@ -2266,6 +2425,9 @@ PREP='echo x >> a.txt; git add a.txt'      p6mut reset a.txt
 PREP='echo n > new.txt; git add new.txt'   p6mut reset new.txt
 PREP='rm a.txt'                            p6mut reset --hard
 PREP='rm -r sub'                           p6mut reset --hard
+PREP=$P6DF p6mut reset --hard HEAD~1
+PREP=$P6GL p6mut reset --hard
+PREP="$P6GL; rm nest/x; rm -r nest/.git" p6mut reset --hard
 unset PREP
 [ $p6ok = 1 ] && { ok; report "reset" "$p6n resets across the three modes"; } \
               || bad "reset"
@@ -2452,6 +2614,21 @@ p6mut merge --ff-only topic;  p6mut merge -q topic
 p6mut merge main;             p6mut merge nosuch
 P6FIX="$P7/f3"; p6mut merge b; p6mut merge -m x b
 P6FIX="$P7/f4"; p6mut merge v1; p6mut merge --no-ff -m t v1; p6mut merge topic
+# Local changes: a merge keeps edits to the paths it does not touch, refuses
+# staged changes of any kind (merge-ort-wrappers.c:unclean), and refuses to
+# overwrite edits to a path it does touch (unpack-trees.c:verify_uptodate).
+PREP='echo dirty >> other'                   p6mut merge topic
+PREP='echo dirty >> other; $GITX add other'  p6mut merge topic
+PREP='echo dirty >> f'                       p6mut merge topic
+PREP='echo dirty >> f; $GITX add f'          p6mut merge topic
+PREP='echo dirty >> other'                   p6mut merge --no-ff -m t topic
+# A fast-forward checks only the paths it moves.
+P6FIX="$P7/f2"
+PREP='echo u > u; $GITX add u'               p6mut merge topic
+PREP='echo dirty >> f'                       p6mut merge topic
+PREP='echo dirty >> f'                       p6mut merge --ff-only topic
+PREP='echo u > u; $GITX add u'               p6mut merge --ff-only topic
+unset PREP
 P6FIX="$P7/f5"; p6mut merge other
 P6FIX="$P7/f9";  p6mut merge topic; PREP='$GITX merge topic' p6mut status
 P6FIX="$P7/f10"; p6mut merge topic; PREP='$GITX merge topic' p6mut status
@@ -2500,6 +2677,16 @@ PREP='$GITX cherry-pick topic~2 topic; $GITX add -A' p6mut cherry-pick --continu
 PREP='$GITX revert topic'                            p6mut status
 PREP='$GITX revert topic'                            p6mut revert --abort
 PREP='$GITX revert topic; $GITX add -A'              p6mut revert --continue
+# Local changes, as for merge: an edit to a path the pick does not touch is
+# kept, a staged change refuses the pick (sequencer.c:do_pick_commit,
+# error_dirty_index) unless -n, and an edit to a touched path refuses it.
+U='echo u > u; $GITX add u; $GITX commit -qm u'
+for a in "cherry-pick topic~2" "cherry-pick -n topic~2" "revert HEAD~1" \
+         "cherry-pick topic~2 topic~1"; do
+  PREP="$U; echo dirty >> u"                 p6mut $a
+  PREP="$U; echo dirty >> u; \$GITX add u"   p6mut $a
+  PREP="$U; echo dirty >> f"                 p6mut $a
+done
 unset PREP
 [ $p6ok = 1 ] && { ok; report "cherry-pick and revert" "$p6n replays, both directions"; } \
               || bad "cherry-pick and revert"
@@ -2523,6 +2710,13 @@ PREP='$GITX rebase main; $GITX add -A'   p6mut rebase --continue
 # notices there is nothing staged and does not commit a second time.
 PREP='$GITX rebase main; $GITX add -A; $GITX commit -qm resolved' \
   p6mut rebase --continue
+# A rebase wants a clean tree, touched paths or not
+# (wt-status.c:require_clean_work_tree); an untracked file is no objection.
+PREP='echo dirty >> a'                        p6mut rebase main
+PREP='echo dirty >> a; $GITX add a'           p6mut rebase main
+PREP='echo x >> a; $GITX add a; echo y >> b'  p6mut rebase main
+PREP='echo dirty >> f'                        p6mut rebase main
+PREP='echo u > u'                             p6mut rebase --onto main~1 main
 unset PREP
 [ $p6ok = 1 ] && { ok; report "rebase" "$p6n rebases, stopped and resumed"; } \
               || bad "rebase"
@@ -2546,8 +2740,38 @@ PREP='printf "1\nX\n3\n" > f; $GITX stash push -q; printf "1\nZ\n3\n" > f; $GITX
   p6mut stash pop
 PREP='printf "1\nX\n3\n" > f; echo u > untracked; $GITX stash push -q -u' \
   p6mut stash pop
+# A pathspec limits the "anything to save?" question too, and one that names
+# nothing git knows is an error (builtin/stash.c:do_push_stash).
+STAGED='echo s > staged; $GITX add staged'
+for a in "stash push -- keep" "stash push -- nosuch" "stash push -- 'k*'" \
+         "stash push -- sub/nosuch" "stash push -u -- nosuch"; do
+  PREP="$STAGED" eval "p6mut $a"
+done
+# Popping onto local edits: kept when the stash does not touch them, refused
+# (and the entry kept) when it does.
+for a in "stash pop" "stash apply"; do
+  PREP='printf "1\nX\n3\n" > f; $GITX stash push -q; echo d >> keep' p6mut $a
+  PREP='printf "1\nX\n3\n" > f; $GITX stash push -q; echo d >> f'    p6mut $a
+done
 unset PREP; unset P6FIX
 [ $p6ok = 1 ] && { ok; report "stash" "$p6n pushes, pops and drops"; } || bad "stash"
+
+# ------------------------------------------------- commit, an empty message
+# A message source that is given wins even when it is empty, and an empty
+# message aborts the commit -- amended or not -- unless --allow-empty-message
+# (builtin/commit.c:prepare_to_commit, cmd_commit).
+p6ok=1; p6n=0
+P6FIX="$P7/f8"
+PREP='echo z >> keep; $GITX add keep; : > empty'
+for a in 'commit -m ""' 'commit --amend -m ""' 'commit -F empty' \
+         'commit --amend -F empty' 'commit -F -' 'commit --amend -F -' \
+         'commit --allow-empty-message -m ""' \
+         'commit --amend --allow-empty-message -F empty'; do
+  eval "p6mut $a" < /dev/null
+done
+unset PREP; unset P6FIX
+[ $p6ok = 1 ] && { ok; report "commit, empty message" "$p6n aborts and allowances"; } \
+              || bad "commit, empty message"
 
 # ------------------------------------------------------- objects git will read
 # Everything above compares gittle against git.  This asks the other question:
@@ -2770,6 +2994,64 @@ PREP=
 [ $p8ok = 1 ] && { ok; report "fetch" "$p8n fetches, both ends compared"; } \
               || bad "fetch"
 
+# ------------------------------------------------- a thin pack of ref-deltas
+# `fetch` asks for `ofs-delta`, so upload-pack sends a ref-delta only for a
+# base it left out.  A pack-objects hook that drops `--delta-base-offset`
+# makes every delta a ref-delta, which is what a server that does not offer
+# `ofs-delta` sends.  The history is shaped so that the newest blob is a
+# delta against the middle one, itself a delta against a blob only the
+# client has: completing the pack has to append that one base and then
+# *resolve* the middle blob, not ask the repository for it as well
+# (`builtin/index-pack.c:fix_unresolved_deltas`, which goes one base at a
+# time in pack order).  Twice: with the middle blob also loose in the client
+# -- unreachable, so not a "have" -- where appending it too put one object
+# in the pack twice, and without, where it was demanded as missing.  The
+# `.pack` and `.idx` have to come out byte-identical to git's.
+T8="$P8/thin"; rm -rf "$T8"; mkdir -p "$T8"
+cat > "$T8/hook" <<'HOOK'
+#!/bin/sh
+args=
+for a; do [ "$a" = --delta-base-offset ] || args="$args $a"; done
+exec $args
+HOOK
+printf '#!/bin/sh\nexec git -c uploadpack.packObjectsHook=%s/hook upload-pack "$@"\n' \
+  "$T8" > "$T8/up"
+chmod +x "$T8/hook" "$T8/up"
+( cd "$T8" && git init -q -b main srv && cd srv &&
+  seq 1 3000 > a && git add a && git commit -qm one &&
+  cd .. && git clone -q srv cli && cd srv &&
+  seq 1 2000 | sed 's/^1[0-9][0-9]$/x&yzzy&q/' > a && git commit -qam two &&
+  seq 1 1990 | sed 's/^1[0-9][0-9]$/x&yzzy&q/;s/^6$/six/' > a &&
+  git commit -qam three ) >/dev/null 2>&1
+thin_mid=$(git -C "$T8/srv" rev-parse HEAD~1:a)
+thin_ok=1; thin_n=0
+for thin_loose in no yes; do
+  for t in git gittle; do
+    rm -rf "$T8/$t"; cp -a "$T8/cli" "$T8/$t"
+    [ $thin_loose = no ] || git -C "$T8/srv" cat-file blob "$thin_mid" |
+      git -C "$T8/$t" hash-object -w --stdin >/dev/null
+  done
+  ( cd "$T8/git" && git -c protocol.version=0 -c fetch.unpackLimit=1 \
+      fetch -q --upload-pack "$T8/up" origin ) >/dev/null 2>&1; as=$?
+  ( cd "$T8/gittle" && "$GITTLE" fetch -q --upload-pack "$T8/up" origin ) \
+      >/dev/null 2>&1; bs=$?
+  thin_n=$((thin_n+1))
+  # git also writes a `.rev`, a cache gittle never writes (R3).
+  pa=$(cd "$T8/git/.git/objects/pack" && cksum pack-*.pack pack-*.idx 2>&1)
+  pb=$(cd "$T8/gittle/.git/objects/pack" && cksum pack-*.pack pack-*.idx 2>&1)
+  # The test proves nothing unless git's pack really was thin and chained.
+  chain=$(git verify-pack -v "$T8"/git/.git/objects/pack/pack-*.idx 2>&1 |
+          grep -c 'chain length = 2')
+  if [ "$as" != 0 ] || [ "$as" != "$bs" ] || [ "$pa" != "$pb" ] || [ "$chain" != 1 ]; then
+    thin_ok=0
+    printf '  middle blob loose: %s  [git %d / gittle %d, chain %s]\n' \
+      "$thin_loose" "$as" "$bs" "$chain"
+    diff <(printf '%s\n' "$pa") <(printf '%s\n' "$pb") | head -5
+  fi
+done
+[ $thin_ok = 1 ] && { ok; report "thin pack, ref-deltas" "$thin_n fetches, .pack and .idx byte-identical"; } \
+                 || bad "thin pack, ref-deltas"
+
 # ------------------------------------------------------------------- push
 p8ok=1; p8n=0
 NEWC='echo local >> a.txt && $GITX commit -qam local'
@@ -2838,6 +3120,10 @@ PREP="$NEWC" p8mut pull
 PREP="$NEWC" p8mut pull --rebase
 PREP="$NEWC" p8mut pull origin main
 p8mut pull -q origin main
+# --rebase wants a clean tree and says so before fetching (builtin/pull.c).
+PREP="$NEWC; echo dirty >> a.txt"                  p8mut pull --rebase
+PREP="$NEWC; echo dirty >> a.txt; \$GITX add a.txt" p8mut pull --rebase
+unset PREP
 [ $p8ok = 1 ] && { ok; report "pull" "$p8n pulls, merged and rebased"; } \
               || bad "pull"
 
@@ -2879,6 +3165,68 @@ for u in "https://example.com/x.git" "git://example.com/x" "http://x/y"; do
 done
 [ $url_ok = 1 ] && { ok; report "unsupported transports" "3 schemes refused by name"; } \
                 || bad "unsupported transports"
+
+# The ssh forms, by the command each one would run: an `ssh` first on PATH
+# that writes its arguments down and fails.  git's are the expected ones
+# (`connect.c:parse_connect_url`, `host_end`, `get_host_and_port`,
+# `get_port`).  The bracketed hosts are the point: the colon that makes
+# `[::1]:repo` an scp-like URL is inside the brackets, and the separator is
+# the one after them.  git asks for protocol v2 by adding `-o SendEnv`, so
+# it is held to v0, which is all gittle speaks.
+mkdir -p "$P8/fakessh"
+cat > "$P8/fakessh/ssh" <<'FAKE'
+#!/bin/sh
+for a; do printf '[%s]' "$a"; done >> "$SSHLOG"; echo >> "$SSHLOG"; exit 1
+FAKE
+chmod +x "$P8/fakessh/ssh"
+ssh_ok=1; ssh_n=0
+for u in 'host:repo' 'user@host:repo' 'host:/abs/repo' 'host:~/repo' 'host:22:repo' \
+         'ssh://host/repo' 'ssh://user@host:2222/repo' 'ssh://host/~user/repo' \
+         'ssh://host:abc/repo' 'ssh://host:/repo' 'ssh://h:+22/r' 'ssh://h:99999/r' \
+         'ssh://u@h@x/r' 'h:' 'ssh://host' \
+         '[::1]:repo' 'user@[::1]:repo' '[::1]:~/repo' '[host:22]:repo' '[a]b:repo' \
+         '[::1]/repo' 'ssh://[::1]/repo' 'ssh://[::1]:2222/repo' \
+         'ssh://user@[::1]:22/~/repo' 'ssh://[host:22]/r' 'ssh://[h]:x/r' \
+         'ssh://[::1/repo'; do
+  rm -f "$P8/ssh.git" "$P8/ssh.gittle"
+  ( cd "$P8/fix" && PATH="$P8/fakessh:$PATH" SSHLOG="$P8/ssh.git" \
+      git -c protocol.version=0 fetch "$u" ) >/dev/null 2>&1; as=$?
+  ( cd "$P8/fix" && PATH="$P8/fakessh:$PATH" SSHLOG="$P8/ssh.gittle" \
+      "$GITTLE" fetch "$u" ) >/dev/null 2>&1; bs=$?
+  ssh_n=$((ssh_n+1))
+  ga=$(cat "$P8/ssh.git" 2>/dev/null); gb=$(cat "$P8/ssh.gittle" 2>/dev/null)
+  [ "$as" = "$bs" ] && [ "$ga" = "$gb" ] ||
+    { ssh_ok=0; printf '  %s  [git %d / gittle %d]\n    git:    %s\n    gittle: %s\n' \
+        "$u" "$as" "$bs" "$ga" "$gb"; }
+done
+[ $ssh_ok = 1 ] && { ok; report "ssh URL forms" "$ssh_n URLs, the ssh command line compared"; } \
+                || bad "ssh URL forms"
+
+# A remote program that cannot be run: git says so through its shell (or
+# "cannot run ssh") and then that it could not read from the remote, 128.
+# gittle says "cannot run" itself -- the Nim build from the forked child, the
+# Lua one from `posix_spawn`'s answer -- then the same, with the same status.
+# `ssh` is kept off PATH by a PATH of one directory, holding only what the
+# Lua build's launcher needs to start at all.
+run_ok=1; run_n=0
+mkdir -p "$P8/nossh"
+command -v luajit >/dev/null && ln -sf "$(command -v luajit)" "$P8/nossh/luajit"
+for c in "fetch --upload-pack $P8/nonexistent origin" \
+         "ls-remote --upload-pack $P8/nonexistent origin" \
+         "push --receive-pack $P8/nonexistent origin main" \
+         "fetch --upload-pack $P8/src/HEAD origin" \
+         "fetch nosuchhost:repo"; do
+  case "$c" in *nosuchhost*) prog=ssh; rp="$P8/nossh";;
+                *) prog=$(printf '%s\n' "$c" | cut -d' ' -f3); rp=$PATH;; esac
+  ao=$( cd "$P8/fix" && PATH="$rp" "$GIT" $c 2>&1 ); as=$?
+  bo=$( cd "$P8/fix" && PATH="$rp" "$GITTLE" $c 2>&1 ); bs=$?
+  run_n=$((run_n+1))
+  [ "$as" = "$bs" ] && printf '%s\n' "$bo" | grep -qF "gittle: cannot run $prog: " &&
+    printf '%s\n' "$bo" | grep -q "could not read from the remote repository" ||
+    { run_ok=0; printf '  %s  [git %d / gittle %d]\n%s\n' "$c" "$as" "$bs" "$bo"; }
+done
+[ $run_ok = 1 ] && { ok; report "remote program missing" "$run_n commands, says so, exits 128"; } \
+                || bad "remote program missing"
 
 # ------------------------------------------------- git fsck, on both ends
 fsck8_ok=1; fsck8_n=0
@@ -2951,6 +3299,25 @@ p6ro check-ignore
 p6ro check-ignore -q -v a.log
 p6ro -c core.excludesFile="$P10/globalignore" check-ignore -v global-ig.txt
 p6dir="$P10/ig/sub"; p6ro check-ignore -v deep.txt; p6ro check-ignore -v ../a.log
+# Bracket expressions as `wildmatch.c:dowild` reads them: POSIX classes, a
+# class beside ranges, a negated class, an unknown class name and an
+# unterminated one (both match nothing), and `/**/` from the root, which
+# matches at any depth including none.  The pathspec forms take the same
+# matcher with `:(icase)` folding the text and not the set.
+rm -rf "$P10/igc"; mkdir -p "$P10/igc/x/y"
+( cd "$P10/igc"
+  git init -q -b main .
+  printf '%s\n' '*.[[:digit:]]' '[[:upper:]]*.txt' 'x[[:space:][:punct:]]y' \
+    '[a-c[:digit:]x-z]z' '[^[:alnum:]]q' '[[:bogus:]]*' '[[:alpha:]' '/**/zz' > .gitignore
+  touch a.1 b.x Upper.txt lower.txt 'x y' x-y xay 5z bz qz Az %q aq x/y/zz zz \
+        '[[:alpha:]' Q )
+p6dir="$P10/igc"
+for p in a.1 b.x Upper.txt lower.txt 'x y' x-y xay 5z bz qz Az %q aq x/y/zz zz \
+         '[[:alpha:]' Q; do
+  p6ro check-ignore -v -- "$p"
+done
+p6ro ls-files -o -- ':(glob)*.[[:digit:]]' ':(icase)[[:lower:]]*.TXT' \
+     ':(icase)[a]*' ':(icase,glob)[[:upper:]]?'
 [ $p6ok = 1 ] && { ok; report "check-ignore" "$p6n paths, four pattern sources"; } \
               || bad "check-ignore"
 
@@ -2995,6 +3362,10 @@ PREP='echo mod >> a.txt; $GITX add a.txt; echo more >> a.txt' p6mut rm a.txt
 PREP='echo mod >> a.txt; $GITX add a.txt; echo more >> a.txt' p6mut rm --cached a.txt
 PREP='rm a.txt' p6mut rm a.txt
 PREP='echo x >> a.txt; echo y >> b.txt' p6mut rm a.txt b.txt
+# Never recursive: a tracked file that is now a directory stops the command
+# before the index is written (`builtin/rm.c:cmd_rm`), its contents intact.
+PREP='rm a.txt; mkdir a.txt; echo u > a.txt/u' p6mut rm -f a.txt
+PREP='rm b.txt; mkdir b.txt; echo u > b.txt/u' p6mut rm -f a.txt b.txt
 [ $p6ok = 1 ] && { ok; report "rm" "$p6n removals, refusals and dry runs"; } || bad "rm"
 
 # `mv` refuses what git refuses, in fewer words (docs/minimize.md §3.5): a

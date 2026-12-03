@@ -42,6 +42,7 @@ type
     pattern: string      ## root-relative, after the prefix and magic are applied
     flags: set[GlobFlag] ## `:(glob)` is `gfPathname`, `:(icase)` is `gfIgnoreCase`
     exclude: bool
+    top: bool            ## `:(top)` / `:/`: root-relative, no prefix applied
     literal: bool        ## no wildcards; the bytes mean themselves
     wildcardAt: int      ## offset of the first wildcard, or the pattern length
 
@@ -127,6 +128,7 @@ proc parseItem(spec, prefix: string): PathspecItem =
 
   failIf(result.literal and gfPathname in result.flags,
          "'literal' and 'glob' are incompatible in '" & spec & "'")
+  result.top = top
   result.pattern = applyPrefix(pattern, prefix, top)
   let w = result.pattern.find(wildcardChars)
   result.wildcardAt = if result.literal or w < 0: result.pattern.len else: w
@@ -224,9 +226,26 @@ iterator literalPaths*(ps: Pathspec): string =
     if not it.exclude and it.wildcardAt >= it.pattern.len and it.pattern.len > 0:
       yield it.pattern
 
-func firstUnmatched*(ps: Pathspec, paths: openArray[string]): string =
-  ## The first item that matched nothing in `paths`, as the user spelled it,
-  ## or `""` if they all matched something.
+func originSpelling(it: PathspecItem, prefix: string): string =
+  ## An item as git spells it under `PATHSPEC_PREFIX_ORIGIN`: its magic and
+  ## how much of the root-relative pattern the current directory supplied,
+  ## `:(glob,prefix:4)sub/n*` (`pathspec.c:prefix_magic`, magic in the order
+  ## of its `pathspec_magic` table).  `stash push` quotes items this way.
+  var magic: seq[string]
+  if it.top: magic.add "top"
+  if it.literal: magic.add "literal"
+  if gfPathname in it.flags: magic.add "glob"
+  if gfIgnoreCase in it.flags: magic.add "icase"
+  let n = if not it.top and prefix.len > 0 and it.pattern.startsWith(prefix):
+            prefix.len else: 0
+  magic.add "prefix:" & $n
+  ":(" & magic.join(",") & ")" & it.pattern
+
+func firstUnmatched*(ps: Pathspec, paths: openArray[string],
+                     origin = false): string =
+  ## The first item that matched nothing in `paths`, as the user spelled it
+  ## (or, with `origin`, as `originSpelling` does), or `""` if they all
+  ## matched something.
   ##
   ## Three commands need this and each reports it differently -- `add` and
   ## `commit` make it fatal, `ls-files --error-unmatch` makes it exit status 1
@@ -234,7 +253,8 @@ func firstUnmatched*(ps: Pathspec, paths: openArray[string]): string =
   ## It is asked per *item*, not per pathspec, because that is what the
   ## message quotes back.
   for it in ps.items:
-    if not it.exclude and not it.matchesAny(paths): return it.raw
+    if not it.exclude and not it.matchesAny(paths):
+      return if origin: it.originSpelling(ps.prefix) else: it.raw
   ""
 
 func itemCount*(ps: Pathspec): int = ps.items.len
