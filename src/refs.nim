@@ -640,19 +640,13 @@ proc newTransaction*(s: RefStore): RefTransaction =
 
 proc add*(tx: RefTransaction, update: RefUpdate) =
   ## Queue a change.  Nothing is locked or checked until `prepare`.
-  var u = update
   failIf(tx.state != txOpen, "ref transaction is no longer open")
-  failIf(not isValidRefname(u.name, {rfAllowOneLevel}),
-         "invalid ref name: '" & u.name & "'")
-  if u.kind == ruSet and u.newOid.isNull:
-    # git spells a delete as an update to the null object ID, which is how
-    # git's `update-ref --stdin` deletes a ref and checks its old value in one
-    # command.  Take it at its word rather than refusing.
-    u.kind = ruDelete
-  if u.kind == ruSetSymbolic:
-    failIf(not isValidRefname(u.newTarget, {rfAllowOneLevel}),
-           "invalid ref target: '" & u.newTarget & "'")
-  tx.updates.add u
+  failIf(not isValidRefname(update.name, {rfAllowOneLevel}),
+         "invalid ref name: '" & update.name & "'")
+  if update.kind == ruSetSymbolic:
+    failIf(not isValidRefname(update.newTarget, {rfAllowOneLevel}),
+           "invalid ref target: '" & update.newTarget & "'")
+  tx.updates.add update
 
 proc abort*(tx: RefTransaction) =
   ## Drop every lock.  Safe before `prepare`, and safe to call twice.
@@ -716,11 +710,9 @@ proc prepare*(tx: RefTransaction) =
       var p = Plan(msg: u.msg, target: u.name, forceLog: u.forceLog,
                    noLog: u.noLog)
 
-      # Following a symbolic ref is the default for *every* kind of update:
-      # a `commit` on HEAD moves the branch HEAD names rather than turning
-      # HEAD into a direct ref, and -- less obviously -- git's `symref-update`
-      # on a symbolic ref rewrites what it points at, not the ref itself.  Only
-      # a caller that passes `noDeref` acts on the named ref directly, which is
+      # Following a symbolic ref is the default: a `commit` on HEAD moves the
+      # branch HEAD names rather than turning HEAD into a direct ref.  Only a
+      # caller that passes `noDeref` acts on the named ref directly, which is
       # what `writeSymRef` and a detaching `checkout` do.
       if not u.noDeref:
         var depth = 0

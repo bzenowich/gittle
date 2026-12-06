@@ -11,8 +11,8 @@
 -- two sides of each conflict against each other and keeps only what differs
 -- (`xdl_refine_conflicts`); **simplify** swallows a gap of three lines or
 -- fewer between two conflicts back into one (`xdl_simplify_non_conflicts`).
--- git's `merge-file` runs at `XDL_MERGE_ZEALOUS_ALNUM`, where a gap with no letter
--- or digit is swallowed whatever its length.
+-- git's `merge-file` runs at `XDL_MERGE_ZEALOUS_ALNUM` (a gap with no letter
+-- or digit is swallowed whatever its length); `merge-file` is cut, so not here.
 --
 -- The diffs are gittle's `--minimal` engine, where git's merge uses the
 -- default algorithm; the oracle passes `-Xdiff-algorithm=minimal` for that.
@@ -29,9 +29,7 @@ local byte, rep, concat = string.byte, string.rep, table.concat
 local M = {}
 
 ---`DEFAULT_CONFLICT_MARKER_SIZE` in `xdiff.h`.
-M.defaultMarkerSize = 7
-
----@alias MergeLevel "zealous"|"zealousAlnum"
+local markerSize = 7
 
 ---One decided stretch of the output in three coordinate systems: `i0` the
 ---base, `i1` ours, `i2` theirs.  `mode` is git's: 0 conflict, 1 ours,
@@ -157,25 +155,15 @@ local function refine(regions, ours, theirs)
   return out
 end
 
----Does any of the lines (0-based `start`, `count` of them) hold a letter or
----digit?  What `XDL_MERGE_ZEALOUS_ALNUM` asks of a gap.
-local function containsAlnum(lines, start, count)
-  for i = start + 1, start + count do
-    if lines[i]:find("[%w]") then return true end
-  end
-  return false
-end
-
 ---`xdl_simplify_non_conflicts`: swallow a short gap between two conflicts.
-local function simplify(regions, ours, alnum)
+local function simplify(regions)
   local i = 1
   while i + 1 <= #regions do
     local r, nx = regions[i], regions[i + 1]
     local gapStart = r.i1 + r.chg1
     local gapEnd = nx.i1
     if r.mode ~= 0 or nx.mode ~= 0 or
-       (gapEnd - gapStart > 3 and
-        (not alnum or containsAlnum(ours, gapStart, gapEnd - gapStart))) then
+       gapEnd - gapStart > 3 then
       i = i + 1
     else
       r.chg1 = nx.i1 + nx.chg1 - r.i1
@@ -235,12 +223,9 @@ end
 ---@param theirs string
 ---@param labelOurs? string
 ---@param labelTheirs? string
----@param markerSize? integer  default 7
----@param level? MergeLevel    default "zealous"
 ---@return string text, integer conflicts
-function M.mergeText(base, ours, theirs, labelOurs, labelTheirs, markerSize, level)
+function M.mergeText(base, ours, theirs, labelOurs, labelTheirs)
   labelOurs, labelTheirs = labelOurs or "", labelTheirs or ""
-  markerSize = markerSize or M.defaultMarkerSize
   local d1 = diff.diffRecords(base, ours)
   if #d1.edits == 0 then return theirs, 0 end
   local d2 = diff.diffRecords(base, theirs)
@@ -248,7 +233,7 @@ function M.mergeText(base, ours, theirs, labelOurs, labelTheirs, markerSize, lev
 
   local regions = buildRegions(d1, d2)
   regions = refine(regions, d1.b, d2.b)
-  simplify(regions, d1.b, level == "zealousAlnum")
+  simplify(regions)
 
   local out, conflicts, i = {}, 0, 0
   for _, m in ipairs(regions) do

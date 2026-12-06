@@ -236,7 +236,7 @@ function M.parse(spec, argv, cmd, synopsis, numeric, abbrev)
       r.dashDash = true
       r.dashDashAt = #r.args
       seen[#seen + 1] = { key = "--", value = "" }
-    elseif a == "--help" or (a == "-h" and not byName["-h"]) then
+    elseif a == "--help" or a == "-h" then
       io.stdout:write(use, "\n")
       util.exitWith(0)
     elseif a:sub(2, 2) == "-" then

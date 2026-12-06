@@ -249,11 +249,11 @@ local function appendObjects(ix, objs, first)
   end
 end
 
----Resolve every delta: from bases in the pack, and under `fixThin` from
----bases fetched through `ext` and appended.
+---Resolve every delta: from bases in the pack, and from bases fetched
+---through `ext` and appended (git's `--fix-thin`, which a fetch always wants).
 ---@param ix Indexer
----@param ext? fun(o: Oid): ObjectType?, string?
-local function resolve(ix, fixThin, ext)
+---@param ext fun(o: Oid): ObjectType?, string?
+local function resolve(ix, ext)
   buildChildLists(ix)
   for i = 1, #ix.offset do
     -- The real bases: whole objects with something hanging off them.
@@ -274,10 +274,6 @@ local function resolve(ix, fixThin, ext)
   -- as resolve it (the same object twice), or demand it of the repository
   -- when the pack supplies it.  The order also fixes where each base lands,
   -- which the `.idx` records.
-  failIf(not fixThin or not ext,
-         "this is a thin pack (" .. ix.pending .. " deltas against objects it did " ..
-         "not send): index it with --fix-thin, in a repository that has the bases")
-  ---@cast ext fun(o: Oid): ObjectType?, string?
   local n = #ix.offset
   local first = n + 1
   local objs, missing = {}, {}
@@ -377,10 +373,9 @@ end
 ---pack's checksum -- the name git gives the pair -- and its object count.
 ---@param packPath string
 ---@param idxPath string
----@param fixThin boolean
----@param ext? fun(o: Oid): ObjectType?, string?  a base outside the pack
+---@param ext fun(o: Oid): ObjectType?, string?  a base outside the pack
 ---@return Oid hash, integer nObjects
-function M.indexPack(packPath, idxPath, fixThin, ext)
+local function indexPack(packPath, idxPath, ext)
   local ix = { path = packPath, len = 0, offset = {}, stored = {}, kind = {}, base = {},
                crc = {}, oid = {}, byOffset = {}, byOid = {}, ofsChildren = {},
                refChildren = {}, pending = 0 }
@@ -390,7 +385,7 @@ function M.indexPack(packPath, idxPath, fixThin, ext)
     local hash = verifyChecksum(ix)
     local count = packObjectCount(ix)
     scan(ix, count)
-    resolve(ix, fixThin, ext)
+    resolve(ix, ext)
     -- fix-thin appended objects, so the checksum computed above is stale
     if #ix.offset ~= count then hash = verifyChecksum(ix) end
     writeIdx(ix, idxPath, hash)
@@ -407,10 +402,9 @@ end
 ---while a pack with no index is simply invisible (git's order too).
 ---@param repo Repository
 ---@param tmpPack string
----@param fixThin boolean
 ---@return Oid hash, integer nObjects
-function M.installPack(repo, tmpPack, fixThin)
-  local hash, n = M.indexPack(tmpPack, tmpPack .. ".idx", fixThin, function(o)
+function M.installPack(repo, tmpPack)
+  local hash, n = indexPack(tmpPack, tmpPack .. ".idx", function(o)
     if repository.hasObject(repo, o) then return repository.readObject(repo, o) end
     return nil
   end)

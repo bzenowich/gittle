@@ -41,9 +41,10 @@
 ##   two of them back into a single conflict.  Two conflicts separated by one
 ##   common line take more lines on screen than one conflict does.
 ##
-## git's `merge-file` runs one level higher again (`XDL_MERGE_ZEALOUS_ALNUM`), where
-## a gap is swallowed regardless of its length if it contains no letter or
-## digit: a run of `}`, `*/` and blank lines is not context worth preserving.
+## git's `merge-file` runs one level higher again (`XDL_MERGE_ZEALOUS_ALNUM`),
+## swallowing a gap of any length with no letter or digit in it; `merge` and
+## friends do not, and `merge-file` is cut (docs/minimize-3.md), so neither
+## does gittle.
 ##
 ## ## Where gittle deliberately differs
 ##
@@ -62,18 +63,11 @@
 import std/strutils
 import diff
 
-const defaultMarkerSize* = 7
+const markerSize = 7
   ## `DEFAULT_CONFLICT_MARKER_SIZE` in `xdiff.h`.  Seven `<` is not arbitrary:
   ## it is one more than the six a context diff's `>>>>>>` could produce.
 
 type
-  MergeLevel* = enum
-    ## How hard to work at making the conflict small.  Both levels refine and
-    ## simplify; they differ only in whether a gap with no letter or digit in
-    ## it counts as a reason to keep two conflicts apart.
-    mlZealous       ## `XDL_MERGE_ZEALOUS`: what `merge` and friends use
-    mlZealousAlnum  ## `XDL_MERGE_ZEALOUS_ALNUM`: what git's `merge-file` uses
-
   Region = object
     ## One decided stretch of the output, in three coordinate systems at once:
     ## `i0` indexes the base, `i1` ours, `i2` theirs.
@@ -214,15 +208,7 @@ proc refine(regions: var seq[Region], ours, theirs: seq[string]) =
                       i2: e.i2 + m.i2, chg2: e.c2)
   regions = out0
 
-func containsAlnum(lines: seq[string], start, count: int): bool =
-  ## Does any of the lines hold a letter or a digit?  What
-  ## `XDL_MERGE_ZEALOUS_ALNUM` asks of a gap before keeping it.
-  for i in start ..< start + count:
-    for ch in lines[i]:
-      if ch in {'0' .. '9', 'A' .. 'Z', 'a' .. 'z'}: return true
-  false
-
-proc simplify(regions: var seq[Region], ours: seq[string], alnum: bool) =
+proc simplify(regions: var seq[Region]) =
   ## `xdl_simplify_non_conflicts`: swallow a short gap between two conflicts.
   ##
   ## Refining is what creates the gaps -- it is the reason a single overlapping
@@ -234,8 +220,7 @@ proc simplify(regions: var seq[Region], ours: seq[string], alnum: bool) =
     let gapStart = regions[i].i1 + regions[i].chg1
     let gapEnd = regions[i + 1].i1
     if regions[i].mode != 0 or regions[i + 1].mode != 0 or
-       (gapEnd - gapStart > 3 and
-        (not alnum or ours.containsAlnum(gapStart, gapEnd - gapStart))):
+       gapEnd - gapStart > 3:
       inc i
     else:
       regions[i].chg1 = regions[i + 1].i1 + regions[i + 1].chg1 - regions[i].i1
@@ -290,9 +275,7 @@ func marker(ch: char, size: int, label: string, cr: bool): string =
   result.add '\n'
 
 proc mergeText*(base, ours, theirs: string,
-                labelOurs = "", labelTheirs = "",
-                markerSize = defaultMarkerSize,
-                level = mlZealous): tuple[text: string, conflicts: int] =
+                labelOurs = "", labelTheirs = ""): tuple[text: string, conflicts: int] =
   ## Three texts in, one text and a conflict count out.  `xdl_merge`.
   ##
   ## A side that did not change the base at all short-circuits to the other
@@ -306,7 +289,7 @@ proc mergeText*(base, ours, theirs: string,
 
   var regions = buildRegions(d1, d2)
   regions.refine(d1.b, d2.b)
-  regions.simplify(d1.b, level == mlZealousAlnum)
+  regions.simplify()
 
   var i = 0
   for m in regions:

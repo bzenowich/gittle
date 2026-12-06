@@ -324,19 +324,16 @@ end
 ---Take the packfile and install it only if it survives every check.  The
 ---temporary lives in `objects/pack/` so the installing rename never crosses
 ---a filesystem.  Returns the installed pack's name, or the null ID when
----nothing new arrived.  `thin` is always true now: the one caller that
----wanted a pack standing on its own was `gc` (docs/minimize.md §3.4), cut
----in docs/minimize-3.md.
+---nothing new arrived.  A fetch always asks for a thin pack and appends the
+---bases it is missing.
 ---@param repo Repository
 ---@param conn Conn
 ---@param wants Oid[]
 ---@param haves Oid[]
 ---@param includeTag boolean
 ---@param quiet boolean
----@param thin? boolean
 ---@return Oid
-local function receivePack(repo, conn, wants, haves, includeTag, quiet, thin)
-  if thin == nil then thin = true end
+local function receivePack(repo, conn, wants, haves, includeTag, quiet)
   local dir = path.join(repo.objDirs[1], "pack")
   sys.mkdirAll(dir)
   local tmp = path.join(dir, "tmp_gittle_" .. sys.getpid() .. ".pack")
@@ -345,7 +342,7 @@ local function receivePack(repo, conn, wants, haves, includeTag, quiet, thin)
   ---@cast f file*
   local bytes = 0
   util.finally(function()
-    transport.fetchPack(conn, wants, haves, thin, includeTag, quiet, function(data)
+    transport.fetchPack(conn, wants, haves, includeTag, quiet, function(data)
       if #data > 0 then
         failIf(not f:write(data), "short write to " .. tmp)
         bytes = bytes + #data
@@ -356,7 +353,7 @@ local function receivePack(repo, conn, wants, haves, includeTag, quiet, thin)
     sys.unlink(tmp)
     return oidm.null
   end
-  local hash, n = indexpack.installPack(repo, tmp, thin)
+  local hash, n = indexpack.installPack(repo, tmp)
   repository.reopenPacks(repo)
   if n == 0 then
     -- An empty pack in the store is a file every later command would open.

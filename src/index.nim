@@ -49,7 +49,6 @@ const
   flagExtended = 0x4000'u16
   flagStageMask = 0x3000'u16
   flagNameMask = 0x0FFF'u16
-  extFlagSkipWorktree = 0x2000'u16
 
 type
   IndexEntry* = object

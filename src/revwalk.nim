@@ -65,7 +65,6 @@ type
     wfSeen           ## has been queued, so it is never queued twice
     wfUninteresting  ## excluded: this commit and its ancestors are not wanted
     wfLeft           ## reached from the left side of an `A...B`
-    wfAdded          ## its parents have been queued (`revision.c:ADDED`)
 
   RevEntry* = object
     oid*: Oid
@@ -346,15 +345,12 @@ proc simplify(w: RevWalk, o: Oid): tuple[show: bool, follow: seq[Oid]] =
     w.simplified[o] = result
 
 proc processParents(w: RevWalk, o: Oid) =
-  ## Queue an interesting commit's simplified parents, once
-  ## (`revision.c:process_parents`, which the `ADDED` flag makes idempotent).
-  ## The walk calls it on every commit it pops, and `wfSeen` already queues a
-  ## commit only once; the second caller that made the flag necessary,
-  ## `--parents`' rewriting, was cut in docs/minimize-3.md.
-  var f = w.flags.getOrDefault(o)
-  if wfAdded in f or wfUninteresting in f: return
-  f.incl wfAdded
-  w.flags[o] = f
+  ## Queue an interesting commit's simplified parents
+  ## (`revision.c:process_parents`).  git guards it with an `ADDED` flag
+  ## because it has more than one caller; here the walk is the only one, and
+  ## `wfSeen` already queues -- so pops -- each commit once.
+  let f = w.flags.getOrDefault(o)
+  if wfUninteresting in f: return
   # `--first-parent` stops the *traversal* at the first parent; it does not
   # change what the commit is.  git leaves `commit->parents` alone
   # (`revision.c:process_parents` merely breaks out of the loop), so a merge

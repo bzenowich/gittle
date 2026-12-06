@@ -39,8 +39,8 @@ local M = {}
 
 local slopSize = 5   -- `revision.c:SLOP`
 
--- WalkFlag, as bits.  fAdded: its parents have been queued (`revision.c:ADDED`).
-local fSeen, fUninteresting, fLeft, fAdded = 1, 2, 4, 8
+-- WalkFlag, as bits.
+local fSeen, fUninteresting, fLeft = 1, 2, 4
 
 -- ---------------------------------------------------------------------------
 -- The heap
@@ -416,14 +416,13 @@ local function simplify(w, o)
   return show, follow
 end
 
----Queue an interesting commit's simplified parents, once
----(`revision.c:process_parents`; the ADDED flag makes it idempotent).  The
----walk calls it on each commit it pops.
+---Queue an interesting commit's simplified parents
+---(`revision.c:process_parents`).  git's `ADDED` guard is not needed: the
+---walk is the only caller, and pops each commit once (`fSeen`).
 ---`--first-parent` stops the traversal, not the commit's parent list.
 local function processParents(w, o)
   local f = w.flags[o] or 0
-  if band(f, bor(fAdded, fUninteresting)) ~= 0 then return end
-  w.flags[o] = bor(f, fAdded)
+  if band(f, fUninteresting) ~= 0 then return end
   local _, follow = simplify(w, o)
   local left = band(f, fLeft) ~= 0
   for k, p in ipairs(follow) do

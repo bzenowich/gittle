@@ -41,7 +41,7 @@
 ## | `--` | the end of the options; everything after is positional |
 ## | `--untr=all` | a unique prefix of a long option, unless the command opts out |
 ## | `-` | positional: a file name meaning standard input |
-## | `-h`, `--help` | the generated usage, exit 0 -- unless the table claims `-h` for itself |
+## | `-h`, `--help` | the generated usage, exit 0 |
 ##
 ## **Abbreviation is git's, and so is where it stops.**  parse-options takes
 ## any unique prefix of a long option (`status --untr=all`,
@@ -256,7 +256,7 @@ proc parse*(spec: openArray[Opt], argv: openArray[string], cmd, synopsis: string
       result.dashDash = true
       result.dashDashAt = result.args.len
       result.seen.add ("--", "")
-    elif a == "--help" or (a == "-h" and find("-h") < 0):
+    elif a == "--help" or a == "-h":
       echo use
       exitWith(0)
     elif a[1] == '-':

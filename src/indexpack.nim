@@ -274,11 +274,11 @@ proc appendObjects(ix: Indexer, objs: seq[GitObject], first: int) =
     ix.entries[first + k].crc = crc32(addr ix.pack[at], endAt - at)
     at = endAt
 
-proc resolve(ix: Indexer, fixThin: bool,
-             findExternal: proc (o: Oid): GitObject) =
+proc resolve(ix: Indexer, findExternal: proc (o: Oid): GitObject) =
   ## Resolve every delta: the ones whose base is in the pack from their
-  ## base, and under `fixThin` the ones whose base is not by fetching it
-  ## through `findExternal` and appending it to the pack.
+  ## base, and the ones whose base is not by fetching it through
+  ## `findExternal` and appending it to the pack -- git's `--fix-thin`, which
+  ## is the only way a fetch indexes a pack.
   var pending = 0
   for e in ix.entries:
     if not e.resolved: inc pending
@@ -299,9 +299,6 @@ proc resolve(ix: Indexer, fixThin: bool,
   # object twice -- or demand it of the repository when the pack itself
   # supplies it.  It also fixes where each base lands, which the `.idx`
   # records, so asking in any other order would not be byte-identical.
-  failIf(not fixThin or findExternal == nil,
-         "this is a thin pack (" & $pending & " deltas against objects it did " &
-         "not send): index it with --fix-thin, in a repository that has the bases")
   let first = ix.entries.len
   var objs: seq[GitObject]
   var missing: seq[Oid]
@@ -375,8 +372,8 @@ proc writeIdx(ix: Indexer, idxPath: string, packHash: Oid) =
 # The entry point
 # ---------------------------------------------------------------------------
 
-proc indexPack(packPath, idxPath: string, fixThin: bool,
-                findExternal: proc (o: Oid): GitObject = nil):
+proc indexPack(packPath, idxPath: string,
+                findExternal: proc (o: Oid): GitObject):
     tuple[hash: Oid, nObjects: int] =
   ## Check `packPath`, resolve every delta in it, and write `idxPath`.
   ## Returns the pack's checksum -- which is also the name git gives the pair
@@ -387,7 +384,7 @@ proc indexPack(packPath, idxPath: string, fixThin: bool,
   defer: (if ix.pack != nil: ix.map.close())
   let count = ix.packObjectCount()
   ix.scan(count)
-  ix.resolve(fixThin, findExternal)
+  ix.resolve(findExternal)
   if ix.entries.len != count:
     # fix-thin appended objects, so the checksum computed above is stale.
     hash = verifyChecksum(packPath)
@@ -398,7 +395,7 @@ proc indexPack(packPath, idxPath: string, fixThin: bool,
 # Putting one in a repository
 # ---------------------------------------------------------------------------
 
-proc installPack*(repo: Repository, tmpPack: string, fixThin: bool):
+proc installPack*(repo: Repository, tmpPack: string):
     tuple[hash: Oid, nObjects: int] =
   ## Index a freshly received pack and move it, with its index, into
   ## `objects/pack/` under the name git would give it -- the pack's own
@@ -408,7 +405,7 @@ proc installPack*(repo: Repository, tmpPack: string, fixThin: bool):
   ## an index looks for the pack beside it and fails if it is not there yet,
   ## while a pack with no index is simply invisible.  git orders it the same
   ## way and for the same reason.
-  result = indexPack(tmpPack, tmpPack & ".idx", fixThin,
+  result = indexPack(tmpPack, tmpPack & ".idx",
                      proc (o: Oid): GitObject =
                        if repo.hasObject(o): repo.readObject(o)
                        else: GitObject(kind: otBad))

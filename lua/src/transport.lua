@@ -456,14 +456,13 @@ end
 ---@param c Conn
 ---@param wants Oid[]
 ---@param haves Oid[]
----@param thin boolean
 ---@param includeTag boolean
 ---@param quiet boolean
 ---@param sink fun(data: string)
-function M.fetchPack(c, wants, haves, thin, includeTag, quiet, sink)
+function M.fetchPack(c, wants, haves, includeTag, quiet, sink)
   failIf(#wants == 0, "nothing to fetch")
   local caps = "side-band-64k ofs-delta agent=" .. agent
-  if thin and c.caps["thin-pack"] then caps = "thin-pack " .. caps end
+  if c.caps["thin-pack"] then caps = "thin-pack " .. caps end
   if includeTag and c.caps["include-tag"] then caps = "include-tag " .. caps end
   if quiet and c.caps["no-progress"] then caps = "no-progress " .. caps end
   writePktLine(c, "want " .. oidm.hex(wants[1]) .. " " .. caps)

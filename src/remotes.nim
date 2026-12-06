@@ -296,16 +296,14 @@ proc storeFetchHead(repo: Repository, map: seq[Mapped], url: string) =
 # ---------------------------------------------------------------------------
 
 proc receivePack(repo: Repository, conn: Conn, wants, haves: seq[Oid],
-                  includeTag, quiet: bool, thin = true): Oid =
+                  includeTag, quiet: bool): Oid =
   ## Take the packfile, and put it in the object store only if it survives
   ## every check.  The temporary lives in `objects/pack/` so that the rename
   ## that installs it never crosses a filesystem.  Returns the name of the
   ## pack installed -- its own checksum -- or the null ID when nothing new
   ## arrived.
   ##
-  ## A fetch takes a thin pack and appends the bases it is missing.  `thin`
-  ## is always true now: the one caller that wanted a pack standing on its
-  ## own was `gc` (docs/minimize.md §3.4), cut in docs/minimize-3.md.
+  ## A fetch always asks for a thin pack and appends the bases it is missing.
   let dir = repo.objDirs[0] / "pack"
   createDir(dir)
   let tmp = dir / ("tmp_gittle_" & $getCurrentProcessId() & ".pack")
@@ -313,7 +311,7 @@ proc receivePack(repo: Repository, conn: Conn, wants, haves: seq[Oid],
   failIf(not open(f, tmp, fmWrite), "cannot create '" & tmp & "'")
   var bytes = 0
   try:
-    conn.fetchPack(wants, haves, thin = thin, includeTag = includeTag,
+    conn.fetchPack(wants, haves, includeTag = includeTag,
                    quiet = quiet,
                    sink = proc (data: string) =
                      if data.len > 0:
@@ -326,7 +324,7 @@ proc receivePack(repo: Repository, conn: Conn, wants, haves: seq[Oid],
   if bytes == 0:
     removeFile(tmp)
     return nullOid
-  let r = installPack(repo, tmp, fixThin = thin)
+  let r = installPack(repo, tmp)
   repo.reopenPacks()
   if r.nObjects == 0:
     # Nothing new after all; an empty pack in the object store is a file every

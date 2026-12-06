@@ -564,7 +564,7 @@ proc handshake*(c: Conn) =
 # ---------------------------------------------------------------------------
 
 proc fetchPack*(c: Conn, wants, haves: openArray[Oid],
-                thin, includeTag, quiet: bool, sink: proc (data: string)) =
+                includeTag, quiet: bool, sink: proc (data: string)) =
   ## Ask for everything reachable from `wants` that is not reachable from
   ## `haves`, and hand the packfile to `sink` as it arrives.
   ##
@@ -579,7 +579,7 @@ proc fetchPack*(c: Conn, wants, haves: openArray[Oid],
   failIf(wants.len == 0, "nothing to fetch")
   let s = c.toRemote
   var caps = "side-band-64k ofs-delta agent=" & agent
-  if thin and c.caps.hasKey("thin-pack"): caps = "thin-pack " & caps
+  if c.caps.hasKey("thin-pack"): caps = "thin-pack " & caps
   if includeTag and c.caps.hasKey("include-tag"): caps = "include-tag " & caps
   if quiet and c.caps.hasKey("no-progress"): caps = "no-progress " & caps
   writePktLine(s, "want " & $wants[0] & " " & caps)

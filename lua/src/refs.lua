@@ -631,8 +631,6 @@ function M.add(tx, update)
   local u = normalizeUpdate(update)
   failIf(tx.state ~= "open", "ref transaction is no longer open")
   failIf(not refname.isValidRefname(u.name, true), "invalid ref name: '" .. u.name .. "'")
-  -- git spells a delete as an update to the null ID (git's `update-ref --stdin`).
-  if u.kind == "set" and u.newOid == oidm.null then u.kind = "delete" end
   if u.kind == "setSymbolic" then
     failIf(not refname.isValidRefname(u.newTarget, true),
       "invalid ref target: '" .. u.newTarget .. "'")
