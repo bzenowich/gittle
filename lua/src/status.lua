@@ -61,10 +61,8 @@ local M = {}
 ---@field initial boolean
 ---@field op string
 ---@field opHead string
----@field opBranch string
----@field opOnto string
----@field opDone string[]
----@field opTodo string[]
+---@field opBranch string   what git's rebase is moving
+---@field opOnto string     ... and onto what
 
 local headsPrefix = "refs/heads/"
 
@@ -155,32 +153,6 @@ function M.trackingOf(repo, branch)
   return t
 end
 
----The todo lines re-rendered with abbreviated IDs
----(`wt-status.c:read_rebase_todolist` calls `format_todo_line`).
-local function shortenTodo(repo, lines)
-  local repository = require "repository"
-  local out = {}
-  for _, line in ipairs(lines) do
-    local f = str.splitWhitespace(line)
-    if #f >= 2 then
-      local rest = #f > 2 and " " .. concat(f, " ", 3) or ""
-      out[#out + 1] = f[1] .. " " ..
-        repository.uniqueAbbrev(repo, oidm.parse(f[2])) .. rest
-    end
-  end
-  return out
-end
-
----The non-blank lines of a state file.
-local function stateLines(repo, name)
-  local sequencer = require "sequencer"
-  local out = {}
-  for _, line in ipairs(str.splitLines(sequencer.readState(repo, name))) do
-    if #str.strip(line) > 0 then out[#out + 1] = line end
-  end
-  return out
-end
-
 ---The whole model, in the order the two letters are defined.
 ---@param repo Repository
 ---@param idx Index
@@ -193,7 +165,7 @@ function M.computeStatus(repo, idx, ps, untracked)
   local st = { entries = {}, untracked = {}, branch = "", detached = false,
                headDesc = "", tracking = noTracking(), headOid = oidm.null,
                initial = false, op = "none", opHead = "", opBranch = "",
-               opOnto = "", opDone = {}, opTodo = {} }
+               opOnto = "" }
   local hFound, _, hOid = refs.resolveRef(repository.refs(repo), "HEAD")
   st.branch = repository.headRefName(repo)
   if str.startsWith(st.branch, headsPrefix) then
@@ -299,8 +271,6 @@ function M.computeStatus(repo, idx, ps, untracked)
     if #onto == oidm.hexLen then
       st.opOnto = repository.uniqueAbbrev(repo, oidm.parse(onto))
     end
-    st.opDone = shortenTodo(repo, stateLines(repo, pathm.join(rebaseDir, "done")))
-    st.opTodo = shortenTodo(repo, stateLines(repo, pathm.join(rebaseDir, "git-rebase-todo")))
   end
 
   if untracked ~= "no" then
@@ -406,25 +376,10 @@ local function inProgressBlock(st, unmerged)
                                   .. " currently in progress.\n")
              or "You are currently " .. noun .. " commit " .. st.opHead .. ".\n"
   elseif op == "rebase" then
-    -- One sentence, two halves, `$` where the plural `s` goes
-    -- (`wt-status.c:show_rebase_information`): the *last* two done, the
-    -- *next* two to do.
-    for _, row in ipairs {
-        { st.opDone, true, "Last command$ done", "command$ done" },
-        { st.opTodo, false, "Next command$ to do", "remaining command$" } } do
-      local lines, isDone, label, noun = row[1], row[2], row[3], row[4]
-      local n = #lines
-      local s = n == 1 and "" or "s"
-      if n == 0 then
-        out[#out + 1] = "No commands " .. (isDone and "done" or "remaining") .. ".\n"
-      else
-        out[#out + 1] = str.replace(label, "$", s) .. " (" .. n .. " " ..
-                        str.replace(noun, "$", s) .. "):\n"
-        local shown = math.min(2, n)
-        local start = isDone and n - shown or 0
-        for k = 1, shown do out[#out + 1] = "   " .. lines[start + k] .. "\n" end
-      end
-    end
+    -- gittle has no rebase (docs/minimize-3.md), but git's may be in
+    -- progress, and a status that looked clean then would be a lie.  git also
+    -- lists the last and next two todo lines here
+    -- (`wt-status.c:show_rebase_information`); gittle names the rebase only.
     out[#out + 1] = #st.opBranch > 0 and
       ("You are currently rebasing branch '" .. st.opBranch .. "' on '" .. st.opOnto .. "'.\n")
       or "You are currently rebasing.\n"

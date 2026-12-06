@@ -20,7 +20,7 @@ import cmd/config as cmdconfig
 import cmd/init, cmd/add, cmd/log, cmd/commit, cmd/show
 import cmd/branch, cmd/tag, cmd/checkout, cmd/reset, cmd/reflog
 import cmd/merge as cmdmerge
-import cmd/cherrypick, cmd/rebase
+import cmd/cherrypick
 import cmd/stash as cmdstash
 import cmd/diff as cmddiff
 import cmd/status as cmdstatus
@@ -40,7 +40,7 @@ proc usageText(): string
 type Command = tuple[name: string, run: proc (c: Ctx, args: seq[string]): int,
                      summary: string]
 
-const commands: array[36, Command] = [
+const commands: array[35, Command] = [
   ("add", cmdAdd, "stage content into the index"),
   ("branch", cmdBranch, "list, create, rename and delete branches"),
   ("cat-file", cmdCatFile, "inspect objects"),
@@ -60,7 +60,6 @@ const commands: array[36, Command] = [
   ("mv", cmdmv.cmdMv, "move or rename a tracked path"),
   ("pull", cmdpull.cmdPull, "fetch from a remote and integrate"),
   ("push", cmdpush.cmdPush, "send refs and objects to a remote"),
-  ("rebase", cmdRebase, "replay commits onto a different base"),
   ("reflog", cmdReflog, "show where a ref has been"),
   ("remote", cmdremote.cmdRemote, "manage the set of named remotes"),
   ("reset", cmdReset, "move HEAD, the index and the working tree"),

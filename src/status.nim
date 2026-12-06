@@ -83,8 +83,7 @@ type
     initial*: bool          ## HEAD points at a branch with no commits yet
     op*: Operation          ## what the repository is in the middle of
     opHead*: string         ## the commit being picked or reverted, abbreviated
-    opBranch*, opOnto*: string   ## what a rebase is moving, and onto what
-    opDone*, opTodo*: seq[string]  ## a rebase's todo list, either side of now
+    opBranch*, opOnto*: string   ## what git's rebase is moving, and onto what
 
 const unmergedTable = [
   (1, "DD", "both deleted:"),    (2, "AU", "added by us:"),
@@ -266,22 +265,6 @@ proc computeStatus*(repo: Repository, idx: Index, ps: Pathspec,
     let onto = repo.readState(rebaseDir / "onto").strip()
     if onto.len == OidHexLen:
       result.opOnto = repo.uniqueAbbrev(parseOid(onto), repo.autoAbbrev)
-    # The todo lines are re-rendered with an abbreviated object ID, because
-    # the file holds the full one and the report is for a human
-    # (`wt-status.c:read_rebase_todolist` calls `format_todo_line`).
-    proc shorten(lines: seq[string]): seq[string] =
-      for line in lines:
-        let f = line.splitWhitespace
-        if f.len < 2: continue
-        result.add f[0] & " " & repo.uniqueAbbrev(parseOid(f[1]), repo.autoAbbrev) &
-                   (if f.len > 2: " " & f[2 .. ^1].join(" ") else: "")
-    var doneLines, todoLines: seq[string]
-    for line in repo.readState(rebaseDir / "done").splitLines:
-      if line.strip().len > 0: doneLines.add line
-    for line in repo.readState(rebaseDir / "git-rebase-todo").splitLines:
-      if line.strip().len > 0: todoLines.add line
-    result.opDone = shorten(doneLines)
-    result.opTodo = shorten(todoLines)
   else: discard
 
   if untracked != umNo:
@@ -408,22 +391,10 @@ proc inProgressBlock(st: Status, unmerged: bool): string =
                " currently in progress.\n"
              else: "You are currently " & noun & " commit " & st.opHead & ".\n"
   of opRebase:
-    # A rebase's two halves are one sentence with different words in it, and
-    # both pluralise on the same count (`wt-status.c:show_rebase_information`)
-    # -- so `$` marks where the `s` goes and the pair is a table.  Two lines
-    # of each are shown: the *last* two done, the *next* two to do.
-    for (lines, isDone, label, noun) in [
-        (st.opDone, true, "Last command$ done", "command$ done"),
-        (st.opTodo, false, "Next command$ to do", "remaining command$")]:
-      let n = lines.len
-      let s = if n == 1: "" else: "s"
-      if n == 0:
-        result.add "No commands " & (if isDone: "done" else: "remaining") & ".\n"
-      else:
-        result.add label.replace("$", s) & " (" & $n & " " &
-                   noun.replace("$", s) & "):\n"
-        let start = if isDone: n - min(2, n) else: 0
-        for k in 0 ..< min(2, n): result.add "   " & lines[start + k] & "\n"
+    # gittle has no rebase (docs/minimize-3.md), but git's may be in
+    # progress, and a status that looked clean then would be a lie.  git also
+    # lists the last and next two todo lines here
+    # (`wt-status.c:show_rebase_information`); gittle names the rebase only.
     result.add (if st.opBranch.len > 0:
                   "You are currently rebasing branch '" & st.opBranch &
                   "' on '" & st.opOnto & "'.\n"

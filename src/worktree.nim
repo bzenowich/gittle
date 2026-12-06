@@ -287,36 +287,6 @@ proc stagedChanges*(idx: Index, tree: TreeMap): seq[string] =
     if path notin seen and not idx.isTracked(path): result.add path
   sort(result)
 
-proc requireCleanWorkTree*(repo: Repository, idx: Index, head: TreeMap,
-                           action: string): bool =
-  ## `rebase` and `pull --rebase` refuse to start with anything uncommitted,
-  ## staged or not (`wt-status.c:require_clean_work_tree`, the same two
-  ## errors and the same hint).  Returns whether it refused.  Stricter than
-  ## the two-way check because a rebase moves HEAD through many commits, and
-  ## a change carried across every one of them would have nowhere to land.
-  ## Untracked files and gitlinks do not count (`ignore_submodules`).
-  var unstaged = false
-  for e in idx.entries:
-    if e.mode == modeGitlink: continue
-    if e.stage != 0 or not repo.workingMatches(idx, e.path):
-      unstaged = true
-      break
-  if unstaged:
-    stderr.write "error: cannot " & action & ": You have unstaged changes.\n"
-  var staged = false
-  for path in idx.stagedChanges(head):
-    if versionOf(idx, path).mode != modeGitlink and
-       head.getOrDefault(path).mode != modeGitlink:
-      staged = true
-      break
-  if staged:
-    stderr.write(if unstaged: "error: additionally, your index contains " &
-                              "uncommitted changes.\n"
-                 else: "error: cannot " & action &
-                       ": Your index contains uncommitted changes.\n")
-  result = unstaged or staged
-  if result: stderr.write "error: Please commit or stash them.\n"
-
 proc checkoutPaths*(repo: Repository, idx: Index, source: TreeMap,
                     ps: Pathspec, toWorktree, toIndex: bool,
                     skipUnchanged = false):

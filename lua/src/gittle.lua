@@ -37,7 +37,6 @@ local commands = {
   { "mv", "cmd.mv", "cmdMv", "move or rename a tracked path" },
   { "pull", "cmd.pull", "cmdPull", "fetch from a remote and integrate" },
   { "push", "cmd.push", "cmdPush", "send refs and objects to a remote" },
-  { "rebase", "cmd.rebase", "cmdRebase", "replay commits onto a different base" },
   { "reflog", "cmd.reflog", "cmdReflog", "show where a ref has been" },
   { "remote", "cmd.remote", "cmdRemote", "manage the set of named remotes" },
   { "reset", "cmd.reset", "cmdReset", "move HEAD, the index and the working tree" },

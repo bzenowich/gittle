@@ -17,7 +17,7 @@
 ## | `REVERT_HEAD` | `revert` | the commit being undone |
 ## | `sequencer/todo` | `cherry-pick`, `revert` | the commits not yet replayed |
 ## | `sequencer/head` | `cherry-pick`, `revert` | HEAD before the first one |
-## | `rebase-merge/…` | `rebase` | the same, plus the branch being moved |
+## | `rebase-merge/…` | git's `rebase` | the same, plus the branch being moved; gittle only reads it (`status`, `branch`) |
 ##
 ## These names are git's, and the contents are git's, because the point of a
 ## repository being a git repository is that either tool can pick it up.  A
@@ -31,9 +31,8 @@
 ## `--remerge-diff` and `checkout --merge` can reconstruct the conflict later.
 ## Both are cut (docs/03, docs/06), so nothing would read it.
 ##
-## `sequencer/opts`, and `rebase-merge`'s `gpg_sign_opt`, `strategy` and
-## `strategy_opts` -- every option they record is out of scope, so an empty
-## file is all they could say.
+## `sequencer/opts` -- every option it records is out of scope, so an empty
+## file is all it could say.
 
 import std/[os, strutils]
 import commitobj, diffcore, hooks, ident, index, mergetree, objects, oid,
@@ -199,7 +198,7 @@ proc mergeIntoWorkTree*(repo: Repository, idx: Index, base, ours, theirs: TreeMa
   repo.applyMerge(idx, result, ours)
 
 proc refuseDirtyIndex*(repo: Repository, idx: Index, verb: string): bool =
-  ## A pick, a revert or a rebase step starts only from an index that matches
+  ## A pick or a revert starts only from an index that matches
   ## HEAD: the result is committed from the index, so anything staged would
   ## be overwritten or swept into the commit (`sequencer.c:do_pick_commit`,
   ## `index_differs_from`, and `error_dirty_index` for the words).  Returns
@@ -216,7 +215,7 @@ proc refuseDirtyIndex*(repo: Repository, idx: Index, verb: string): bool =
 proc applyThreeWay*(repo: Repository, idx: Index, baseTree, theirTree: Oid,
                     labelTheirs: string, ontoIndex = false): MergeResult =
   ## Replay one change on top of HEAD: merge `baseTree -> theirTree` into the
-  ## tree HEAD names.  A pick, a revert and a rebase step are all this; they
+  ## tree HEAD names.  A pick and a revert are both this; they
   ## differ only in which two trees they hand it, and in what they do with the
   ## result afterwards.
   ##
@@ -234,8 +233,8 @@ proc applyThreeWay*(repo: Repository, idx: Index, baseTree, theirTree: Oid,
 proc conflictAdvice*(repo: Repository, verb: string) =
   ## The `hint:` block every replay prints when it stops on a conflict: the
   ## three ways forward, spelled out because a user who has never seen this
-  ## has no way to guess them.  `cherry-pick`, `revert` and `rebase` print the
-  ## same three and differ only in the verb (`sequencer.c:print_advice`).
+  ## has no way to guess them.  `cherry-pick` and `revert` print the same
+  ## three and differ only in the verb (`sequencer.c:print_advice`).
   if not repo.cfg.getBool("advice.mergeConflict", true): return
   stderr.write "hint: fix the conflicts and \"gittle add\" them, then \"gittle " &
                verb & " --continue\"; or --skip this commit, or --abort\n"
@@ -272,9 +271,9 @@ proc commitOnHead*(repo: Repository, idx: Index, parents: seq[Oid],
                    author: Ident, msg, reflog: string): Oid =
   ## Write the index out as a tree, commit it, and move HEAD.
   ##
-  ## Every command in this phase ends here: a merge, a pick, a revert and a
-  ## rebase step differ in what they put in `parents`, `author` and `msg`, and
-  ## in nothing else.
+  ## Every command in this phase ends here: a merge, a pick and a revert
+  ## differ in what they put in `parents`, `author` and `msg`, and in nothing
+  ## else.
   let newOid = repo.writeObject(otCommit,
     buildCommit(repo.writeTree(idx), parents, author,
                 getIdent(repo.cfg, irCommitter), msg))

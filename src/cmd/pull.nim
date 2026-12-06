@@ -1,7 +1,9 @@
-## `pull` -- `fetch`, then `merge FETCH_HEAD` (or `rebase FETCH_HEAD`).
+## `pull` -- `fetch`, then `merge FETCH_HEAD`.
 ##
-## In scope: `<repository>`, `<refspec>`, `-r`/`--rebase`, `--no-rebase`,
-## `-q`, and every option `fetch` takes, passed through.
+## In scope: `<repository>`, `<refspec>`, `--no-rebase`, `-q`, and every
+## option `fetch` takes, passed through.  `--rebase` went with `rebase`
+## (docs/minimize-3.md), and so does `pull.rebase=true`: both refuse by name
+## rather than quietly merge where a rebase was asked for.
 ##
 ## `git-pull.sh` was exactly this until it was translated to C in 2015: run
 ## `fetch` with the arguments, then integrate whatever it wrote to
@@ -14,40 +16,31 @@
 ## The one decision of its own is git's since 2.27: when `pull.rebase` is set
 ## neither in the configuration nor on the command line and the two histories
 ## have diverged, refuse rather than pick (`builtin/pull.c`, "divergent").
+## gittle keeps the refusal so that it agrees with git about when a pull
+## needs to be told; `--no-rebase` or `pull.rebase=false` is the answer.
 
 import std/[os, strutils]
-import ../cli, ../index, ../objects, ../oid, ../refs, ../remotes,
-       ../repository, ../revision, ../revwalk, ../util, ../worktree
+import ../cli, ../oid, ../refs, ../remotes, ../repository, ../revision,
+       ../revwalk, ../util
 import fetch as cmdfetch
 import merge as cmdmerge
-import rebase as cmdrebase
 
 
 const
-  synopsis = "[-r | --rebase | --no-rebase] [-q] [<fetch options>] [<repository> [<refspec>…]]"
+  synopsis = "[--no-rebase] [-q] [<fetch options>] [<repository> [<refspec>…]]"
   options = [
-    opt("-r|--rebase", okOptValue, help = "rebase the current branch onto what was fetched"),
-    opt("--no-rebase", help = "merge it instead (the default)"),
+    opt("--no-rebase", help = "merge what was fetched (what gittle always does)"),
+    opt("-r|--rebase", okRefused, help = "rebase is cut (docs/minimize-3.md)"),
     opt("--ff-only|--squash|--autostash|--no-ff|--ff|-i", okRefused, help = "docs/05, docs/08"),
   ]
 
 proc cmdPull*(c: Ctx, args: seq[string]): int =
-  ## Entry point: parse, fetch, then merge or rebase onto `FETCH_HEAD`.
+  ## Entry point: parse, fetch, then merge `FETCH_HEAD`.
   let o = parse(@fetchOptions & @options, args, "pull", synopsis)
-  var chosen = c.repo.cfg.has("pull.rebase")
-  var rebase = c.repo.cfg.getBool("pull.rebase", false)
-  # `--rebase`, `--rebase=true`, `--rebase=false`, `--no-rebase`: the last wins.
-  for (k, v) in o.occurrences:
-    if k == "rebase": (rebase = v != "false"; chosen = true)
-    elif k == "no-rebase": (rebase = false; chosen = true)
-  # `--rebase` refuses an unclean tree before anything is fetched, and as a
-  # fatal rather than rebase's own status 1 (`builtin/pull.c:cmd_pull`, which
-  # calls `require_clean_work_tree` with `gently` off).
-  if rebase:
-    let head = c.repo.refs.resolveRef(headRef)
-    if head.found and c.repo.requireCleanWorkTree(readIndex(c.repo.indexPath),
-         c.repo.flatten(c.repo.peelTo(head.oid, otTree).oid), "pull with rebase"):
-      exitWith(128)
+  let chosen = c.repo.cfg.has("pull.rebase") or o.has("no-rebase")
+  failIf(not o.has("no-rebase") and c.repo.cfg.getBool("pull.rebase", false),
+         "pull.rebase is set, and gittle has no rebase (docs/minimize-3.md); " &
+         "pass --no-rebase to merge instead")
   var opt = FetchOpts(reflogAction: ("pull " & args.join(" ")).strip())
   applyFetchOpts(o, opt)
   let positional = o.args
@@ -68,15 +61,7 @@ proc cmdPull*(c: Ctx, args: seq[string]): int =
     # paragraphs above the same last sentence, and a `hint:` line is what the
     # oracle drops on both sides -- so the sentence has to stay git's, word
     # for word, and the remedy has to ride on a line that is thrown away.
-    stderr.write "hint: pass --rebase or --no-rebase, or set pull.rebase, " &
-                 "to say which to do\n"
+    stderr.write "hint: pass --no-rebase, or set pull.rebase=false, " &
+                 "to merge\n"
     fail("Need to specify how to reconcile divergent branches.")
-  let quiet = if opt.quiet: @["-q"] else: @[]
-  # `--rebase` with nothing of our own to replay is a fast-forward, and git
-  # runs the merge for it (`builtin/pull.c`: "if (can_ff) ... run_merge()"):
-  # a rebase of no commits would still detach HEAD and put it back, and the
-  # reflog would say so.  The rebase gets the resolved object ID, as git's
-  # does, so its reflog line names what was checked out rather than the file.
-  if rebase and not repo.isAncestor(head, other):
-    cmdrebase.cmdRebase(c, quiet & $other)
-  else: cmdmerge.cmdMerge(c, quiet & "FETCH_HEAD")
+  cmdmerge.cmdMerge(c, (if opt.quiet: @["-q"] else: @[]) & "FETCH_HEAD")

@@ -13,7 +13,7 @@
 -- | `ORIG_HEAD` | all | HEAD before, for `--abort` |
 -- | `CHERRY_PICK_HEAD` / `REVERT_HEAD` | `cherry-pick` / `revert` | the commit |
 -- | `sequencer/todo`, `sequencer/head` | `cherry-pick`, `revert` | what is left, where HEAD was |
--- | `rebase-merge/…` | `rebase` | the same, plus the branch being moved |
+-- | `rebase-merge/…` | git's `rebase` | the same, plus the branch being moved; gittle only reads it |
 --
 -- The names and contents are git's, so either tool can conclude what the
 -- other started.  `AUTO_MERGE` and `sequencer/opts` are not written (nothing
@@ -210,7 +210,7 @@ function M.mergeIntoWorkTree(repo, idx, base, ours, theirs, opts)
   return res
 end
 
----A pick, a revert or a rebase step starts only from an index that matches
+---A pick or a revert starts only from an index that matches
 ---HEAD: the result is committed from the index (`sequencer.c:do_pick_commit`,
 ---`index_differs_from`; `error_dirty_index` for the words).  Returns whether
 ---it refused; the caller says which command failed.
@@ -231,7 +231,7 @@ function M.refuseDirtyIndex(repo, idx, verb)
 end
 
 ---Replay one change on HEAD: merge `baseTree -> theirTree` into HEAD's tree.
----A pick, a revert and a rebase step are all this.  `ontoIndex` is
+---A pick and a revert are both this.  `ontoIndex` is
 ---`cherry-pick -n`, which merges into what the index holds rather than into
 ---HEAD, so staged changes and earlier picks of the same run are kept
 ---(`sequencer.c:do_pick_commit` writes the index as a tree for *ours*).
