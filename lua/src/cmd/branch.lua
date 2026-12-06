@@ -193,10 +193,10 @@ end
 ---@param quiet boolean
 ---@param track boolean
 ---@param trackGiven boolean
-function M.createBranch(c, name, startPoint, force, quiet, track, trackGiven)
+local function createBranch(c, name, startPoint, force, quiet, track, trackGiven)
   local repo = cli.repo(c)
   local store = repository.refs(repo)
-  util.failIf(not refname.isValidRefname(heads .. name, {}),
+  util.failIf(not refname.isValidShortName(heads, name),
               "'" .. name .. "' is not a valid branch name")
   local full = heads .. name
   local existing = refs.found(refs.readRef(store, full))
@@ -399,7 +399,7 @@ function M.cmdBranch(c, args)
   -- A bare name creates; otherwise list, with the leftovers as patterns.
   if #rest > 0 and not list and verbose == 0 and #f.patterns == 0 then
     util.failIf(#rest > 2, o.use)
-    M.createBranch(c, rest[1], rest[2] or "", force, quiet, track, trackGiven)
+    createBranch(c, rest[1], rest[2] or "", force, quiet, track, trackGiven)
     return 0
   end
 

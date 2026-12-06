@@ -50,7 +50,6 @@ local commands = {
   { "status", "cmd.status", "cmdStatus", "report working tree state" },
   { "switch", "cmd.checkout", "cmdSwitch", "change branches" },
   { "tag", "cmd.tag", "cmdTag", "create, list and delete tags" },
-  { "worktree", "cmd.worktree", "cmdWorktree", "manage linked working trees" },
   { "version", nil, nil, "print the version" },
   { "help", nil, nil, "print this message" },
 }

@@ -29,7 +29,6 @@ import cmd/push as cmdpush, cmd/remote as cmdremote
 import cmd/pull as cmdpull
 import cmd/rm as cmdrm, cmd/mv as cmdmv
 import cmd/clean as cmdclean
-import cmd/worktree as cmdworktree
 
 const version = "gittle version 0.1.0"
 
@@ -40,7 +39,7 @@ proc usageText(): string
 type Command = tuple[name: string, run: proc (c: Ctx, args: seq[string]): int,
                      summary: string]
 
-const commands: array[35, Command] = [
+const commands: array[34, Command] = [
   ("add", cmdAdd, "stage content into the index"),
   ("branch", cmdBranch, "list, create, rename and delete branches"),
   ("cat-file", cmdCatFile, "inspect objects"),
@@ -73,7 +72,6 @@ const commands: array[35, Command] = [
   ("status", cmdstatus.cmdStatus, "report working tree state"),
   ("switch", cmdSwitch, "change branches"),
   ("tag", cmdTag, "create, list and delete tags"),
-  ("worktree", cmdworktree.cmdWorktree, "manage linked working trees"),
   ("version", proc (c: Ctx, args: seq[string]): int = (echo version; 0),
    "print the version"),
   ("help", proc (c: Ctx, args: seq[string]): int = (echo usageText(); 0),

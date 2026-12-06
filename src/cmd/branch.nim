@@ -221,13 +221,13 @@ proc listBranches(c: Ctx, f: RefFilter, kinds: set[range[0 .. 1]],
 # Creating, deleting, renaming
 # ---------------------------------------------------------------------------
 
-proc createBranch*(c: Ctx, name, startPoint: string, force, quiet, track: bool,
+proc createBranch(c: Ctx, name, startPoint: string, force, quiet, track: bool,
                   trackGiven: bool) =
   ## `branch <name> [<start>]`: refuse a bad or taken name, write the ref
   ## with a reflog line naming where it came from, and set up tracking
   ## when `branch.autoSetupMerge` says to.
   let repo = c.repo
-  failIf(not isValidRefname(heads & name, {}),
+  failIf(not isValidShortName(heads, name),
          "'" & name & "' is not a valid branch name")
   let full = heads & name
   let existing = repo.refs.readRef(full)
