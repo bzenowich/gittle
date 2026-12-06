@@ -312,3 +312,41 @@ dropped, because the property they tested outlives the command:
 
 `PREP` lines that used `$GITX update-ref`/`hash-object`/`write-tree` use git
 on both copies now, as §4 said they would.
+
+## 9. Follow-up, 2026-12-06: the leftovers, and the usage text
+
+The comment sweep in §8 listed code that only cut features had called. It
+is gone now:
+
+- **Thin-pack switch.** `fetchPack(thin)`, `receivePack(thin)`,
+  `installPack(fixThin)` and `indexpack`'s "this is a thin pack" refusal.
+  `gc` was the only caller that wanted a pack standing on its own; a fetch
+  always asks for `thin-pack` and always completes it.
+- **`merge-file`'s knobs.** `MergeLevel` (`XDL_MERGE_ZEALOUS_ALNUM`) and the
+  `markerSize` parameter: `merge` and its friends use neither.
+- **`update-ref --stdin`'s delete spelling.** A transaction turned an update
+  to the null ID into a delete; no caller writes one now.
+- **`revwalk`'s `ADDED` flag.** git needs it because `process_parents` has
+  two callers; with `--parents`' rewriting cut, gittle's walk is the only one
+  and pops each commit once.
+- **`cli`'s "unless the table claims `-h`".** No table does any more.
+- `index`'s `extFlagSkipWorktree`, whose reader went in Tier A.
+
+Reading every command's `-h` against git's found the usage text was not
+always lying alone -- the parser agreed with it:
+
+- **`checkout`, `switch` and `restore` shared one table**, so each took the
+  others' options: `restore -b x f` was accepted and the `-b` ignored,
+  `checkout -c` and `switch -b` worked, and all three printed the same nine
+  rows. Each has its own table now, holding what git gives that command.
+- **`revert -x` was accepted.** git's `revert` rejects it (`-x` is added only
+  for a pick, `builtin/revert.c`); it is `cherry-pick`'s row alone now.
+- `log` and `show` listed `--abbrev` twice (their own row and the diff
+  options'), and the diff options called the patch "the default" in `log`,
+  where it is not.
+
+The oracle has a new section, "options per command", in which git and
+gittle both refuse the twelve spellings the shared tables used to accept.
+**9,837 lines**, −4: the dead code was −22, the separate tables for
+`checkout`/`switch`/`restore` and `cherry-pick`/`revert` +20, and the two
+duplicate `--abbrev` rows −2.

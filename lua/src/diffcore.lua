@@ -106,7 +106,7 @@ local status = M.status
 ---docs/03: the `diff-options` family `diff`, `log` and `show` share.  A
 ---command appends this to its own table and hands the parse to `applyDiffOpts`.
 M.diffOptions = {
-  cli.opt { "-p|-u|--patch", help = "the patch (the default)" },
+  cli.opt { "-p|-u|--patch", help = "the patch (the default for diff and show)" },
   cli.opt { "-s|--no-patch", help = "no patch; cancels every format given before it" },
   cli.opt { "--stat", "optValue", arg = "[=<width>]", help = "the diffstat" },
   cli.opt { "--numstat", help = "added and deleted line counts per file" },

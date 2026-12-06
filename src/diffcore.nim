@@ -120,7 +120,7 @@ const diffOptions* = [
   ## docs/03: the `diff-options` family that `diff`, `log` and `show` share.
   ## A command concatenates this with its own table and hands the parse to
   ## `applyDiffOpts`.
-  opt("-p|-u|--patch", help = "the patch (the default)"),
+  opt("-p|-u|--patch", help = "the patch (the default for diff and show)"),
   opt("-s|--no-patch", help = "no patch; cancels every format given before it"),
   opt("--stat", okOptValue, arg = "[=<width>]", help = "the diffstat"),
   opt("--numstat", help = "added and deleted line counts per file"),

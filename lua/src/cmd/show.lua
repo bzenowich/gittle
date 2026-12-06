@@ -67,7 +67,6 @@ local options = {
   cli.opt { "--relative-date", "refused", help = "docs/minimize.md §3" },
   cli.opt { "--decorate", "optValue", arg = "[=short]", help = "show the refs at each commit" },
   cli.opt { "--no-decorate" },
-  cli.opt { "--abbrev", "value", arg = "<n>", help = "abbreviate object IDs to <n> digits" },
   cli.opt { "--date", "value", arg = "<format>", help = "the date format" },
   cli.opt { "--pretty|--format", "optValue", key = "format", arg = "[=<format>]",
             noValue = "medium",

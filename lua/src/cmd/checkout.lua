@@ -230,22 +230,40 @@ local synopses = {
   switch = "[<options>] <branch>\n-c|-C <new-branch> [<start-point>]\n-d <commit>",
   restore = "[-s <tree-ish>] [-S] [--ours | --theirs] [--] <pathspec>…",
 }
+-- One body, three tables: each command takes only the options git gives it.
+-- `checkout -b` and `switch -c` share a key.
+local quietRow = cli.opt { "-q|--quiet", help = "say nothing" }
+local detachRow = cli.opt { "-d|--detach", help = "detach HEAD at the commit" }
+local oursRow = cli.opt { "--ours", help = "take our side of a conflict" }
+local theirsRow = cli.opt { "--theirs", help = "take their side of a conflict" }
+local trackRow = cli.opt { "-t|--track|--no-track", "refused",
+  help = "a branch created from a remote-tracking one tracks it; there is no other rule" }
 local options = {
-  cli.opt { "-f|--force|--discard-changes", help = "throw away local changes in the way" },
-  cli.opt { "-q|--quiet", help = "say nothing" },
-  cli.opt { "-d|--detach", help = "detach HEAD at the commit" },
-  cli.opt { "-b|-c|--create", "value", arg = "<branch>", help = "create a branch first" },
-  cli.opt { "-B|-C|--force-create", "value", arg = "<branch>", help = "create or reset a branch first" },
-  cli.opt { "-s|--source", "value", arg = "<tree-ish>", help = "restore from this tree" },
-  cli.opt { "-S|--staged", help = "restore the index" },
-  cli.opt { "--ours", help = "take our side of a conflict" },
-  cli.opt { "--theirs", help = "take their side of a conflict" },
-  cli.opt { "-t|--track|--no-track", "refused",
-            help = "a branch created from a remote-tracking one tracks it; there is no other rule" },
-  cli.opt { "-W|--worktree", "refused",
-            help = "restore writes the working tree unless --staged says otherwise" },
-  cli.opt { "-m|--merge|-p|--patch|--orphan|--overlay|--no-overlay|--conflict|--guess|--no-guess",
-            "refused", help = "docs/06" },
+  checkout = {
+    cli.opt { "-f|--force", help = "throw away local changes in the way" },
+    quietRow, detachRow,
+    cli.opt { "-b", "value", key = "create", arg = "<branch>", help = "create a branch first" },
+    cli.opt { "-B", "value", key = "force-create", arg = "<branch>", help = "create or reset a branch first" },
+    oursRow, theirsRow, trackRow,
+    cli.opt { "-m|--merge|-p|--patch|--orphan|--overlay|--no-overlay|--conflict|--guess|--no-guess",
+              "refused", help = "docs/06" },
+  },
+  switch = {
+    cli.opt { "-f|--force|--discard-changes", help = "throw away local changes in the way" },
+    quietRow, detachRow,
+    cli.opt { "-c|--create", "value", arg = "<branch>", help = "create a branch first" },
+    cli.opt { "-C|--force-create", "value", arg = "<branch>", help = "create or reset a branch first" },
+    trackRow,
+    cli.opt { "-m|--merge|--orphan|--conflict|--guess|--no-guess", "refused", help = "docs/06" },
+  },
+  restore = {
+    cli.opt { "-s|--source", "value", arg = "<tree-ish>", help = "restore from this tree" },
+    cli.opt { "-S|--staged", help = "restore the index" },
+    quietRow, oursRow, theirsRow,
+    cli.opt { "-W|--worktree", "refused",
+              help = "restore writes the working tree unless --staged says otherwise" },
+    cli.opt { "-m|--merge|-p|--patch|--overlay|--no-overlay|--conflict", "refused", help = "docs/06" },
+  },
 }
 
 ---The one body behind all three: parse against the mode's synopsis, decide
@@ -253,7 +271,7 @@ local options = {
 ---@param mode "checkout"|"switch"|"restore"
 ---@return integer
 local function run(c, args, mode)
-  local o = cli.parse(options, args, mode, synopses[mode])
+  local o = cli.parse(options[mode], args, mode, synopses[mode])
   -- The `--ours`/`--theirs` written last is the one git acts on.
   local stage = 0
   for k in o:occurrences() do

@@ -186,9 +186,13 @@ local function replay(c, todo, k, recordOrigin, noCommit, useEditor, sequence)
   return 0
 end
 
-local synopsis = "[--no-edit] [-x] [-n] <commit>…\n--continue | --skip | --quit | --abort"
+local synopses = {
+  cherry = "[--no-edit] [-x] [-n] <commit>…\n--continue | --skip | --quit | --abort",
+  revert = "[--no-edit] [-n] <commit>…\n--continue | --skip | --quit | --abort",
+}
+-- `-x` is cherry-pick's alone: git's `revert` rejects it.
+local xRow = cli.opt { "-x", help = "append `(cherry picked from commit …)` to the message" }
 local options = {
-  cli.opt { "-x", help = "append `(cherry picked from commit …)` to the message" },
   cli.opt { "-n|--no-commit", help = "apply to the index and tree, do not commit" },
   cli.opt { "--no-edit", help = "never open the editor" },
   cli.opt { "-e|--edit", "refused",
@@ -212,7 +216,9 @@ local options = {
 ---@param k PickKind
 ---@return integer
 local function run(c, argv, k)
-  local o = cli.parse(options, argv, verb(k), synopsis)
+  local opts = options
+  if k == "cherry" then opts = { xRow }; for _, r in ipairs(options) do opts[#opts + 1] = r end end
+  local o = cli.parse(opts, argv, verb(k), synopses[k])
   local recordOrigin = o:has("x")
   local noCommit, noEdit = o:has("no-commit"), o:has("no-edit")
   local cont, skip, quit0, abort = o:has("continue"), o:has("skip"), o:has("quit"), o:has("abort")

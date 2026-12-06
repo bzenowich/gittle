@@ -1930,6 +1930,20 @@ case "$out" in *'\|'*) ;; *) p6ok=0; echo "  --grep: the refusal does not name \
 [ $p6ok = 1 ] && { ok; report "dates, prefixes, BRE" "$p6n forms"; } \
               || bad "dates, prefixes, BRE"
 
+# Each of checkout/switch/restore, and cherry-pick/revert, takes only its own
+# options; a shared table once let every one take all of them.  git refuses
+# these at parse time, so the fixture is never touched.
+p6ok=1; p6n=0
+for f in "checkout -c x" "checkout -C x" "checkout --source=HEAD a.txt" "checkout -S a.txt" \
+         "switch -b x" "switch -B x" "switch --ours main" "switch -s HEAD main" \
+         "restore -b x a.txt" "restore -d a.txt" "restore -f a.txt" "revert -x HEAD"; do
+  p6n=$((p6n+1))
+  ( cd "$P6/fix" && git $f ) >/dev/null 2>&1 && { p6ok=0; echo "  git took $f"; }
+  ( cd "$P6/fix" && "$GITTLE" $f ) >/dev/null 2>&1 && { p6ok=0; echo "  gittle took $f"; }
+done
+[ $p6ok = 1 ] && { ok; report "options per command" "$p6n refused by both"; } \
+              || bad "options per command"
+
 # ------------------------------------------------------------- merge-base
 # Over the reference repository, because a merge base is only interesting on
 # history with real criss-crosses in it.

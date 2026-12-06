@@ -88,7 +88,6 @@ const
     opt("--relative-date", okRefused, help = "docs/minimize.md §3"),
     opt("--decorate", okOptValue, arg = "[=short|no|auto]", help = "show the refs at each commit"),
     opt("--no-decorate"),
-    opt("--abbrev", okValue, arg = "<n>", help = "abbreviate object IDs to <n> digits"),
     opt("--date", okValue, arg = "<format>", help = "the date format"),
     opt("--pretty|--format", okOptValue, key = "format", arg = "[=<format>]",
         noValue = "medium",

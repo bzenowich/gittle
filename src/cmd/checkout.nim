@@ -264,22 +264,40 @@ const
     "[<options>] <branch>\n[<options>] [<commit>] [--] <pathspec>…\n-b|-B <new-branch> [<start-point>]",
     "[<options>] <branch>\n-c|-C <new-branch> [<start-point>]\n-d <commit>",
     "[-s <tree-ish>] [-S] [--ours | --theirs] [--] <pathspec>…"]
-  options = [
-    opt("-f|--force|--discard-changes", help = "throw away local changes in the way"),
-    opt("-q|--quiet", help = "say nothing"),
-    opt("-d|--detach", help = "detach HEAD at the commit"),
-    opt("-b|-c|--create", okValue, arg = "<branch>", help = "create a branch first"),
-    opt("-B|-C|--force-create", okValue, arg = "<branch>", help = "create or reset a branch first"),
-    opt("-s|--source", okValue, arg = "<tree-ish>", help = "restore from this tree"),
-    opt("-S|--staged", help = "restore the index"),
-    opt("--ours", help = "take our side of a conflict"),
-    opt("--theirs", help = "take their side of a conflict"),
-    opt("-t|--track|--no-track", okRefused,
-        help = "a branch created from a remote-tracking one tracks it; there is no other rule"),
-    opt("-W|--worktree", okRefused,
-        help = "restore writes the working tree unless --staged says otherwise"),
+  # One body, three tables: each command takes only the options git gives it
+  # (`builtin/checkout.c`: `add_common_options`, `add_common_switch_branch_options`,
+  # `add_checkout_path_options`, and each command's own list).  `checkout -b`
+  # and `switch -c` share a key, so the body does not care which it was.
+  quietRow = opt("-q|--quiet", help = "say nothing")
+  detachRow = opt("-d|--detach", help = "detach HEAD at the commit")
+  oursRow = opt("--ours", help = "take our side of a conflict")
+  theirsRow = opt("--theirs", help = "take their side of a conflict")
+  trackRow = opt("-t|--track|--no-track", okRefused,
+                 help = "a branch created from a remote-tracking one tracks it; there is no other rule")
+  checkoutOptions = [
+    opt("-f|--force", help = "throw away local changes in the way"),
+    quietRow, detachRow,
+    opt("-b", okValue, key = "create", arg = "<branch>", help = "create a branch first"),
+    opt("-B", okValue, key = "force-create", arg = "<branch>", help = "create or reset a branch first"),
+    oursRow, theirsRow, trackRow,
     opt("-m|--merge|-p|--patch|--orphan|--overlay|--no-overlay|--conflict|--guess|--no-guess",
         okRefused, help = "docs/06"),
+  ]
+  switchOptions = [
+    opt("-f|--force|--discard-changes", help = "throw away local changes in the way"),
+    quietRow, detachRow,
+    opt("-c|--create", okValue, arg = "<branch>", help = "create a branch first"),
+    opt("-C|--force-create", okValue, arg = "<branch>", help = "create or reset a branch first"),
+    trackRow,
+    opt("-m|--merge|--orphan|--conflict|--guess|--no-guess", okRefused, help = "docs/06"),
+  ]
+  restoreOptions = [
+    opt("-s|--source", okValue, arg = "<tree-ish>", help = "restore from this tree"),
+    opt("-S|--staged", help = "restore the index"),
+    quietRow, oursRow, theirsRow,
+    opt("-W|--worktree", okRefused,
+        help = "restore writes the working tree unless --staged says otherwise"),
+    opt("-m|--merge|-p|--patch|--overlay|--no-overlay|--conflict", okRefused, help = "docs/06"),
   ]
   names: array[Mode, string] = ["checkout", "switch", "restore"]
 
@@ -287,7 +305,10 @@ proc run(c: Ctx, args: seq[string], mode: Mode): int =
   ## The one body behind `checkout`, `switch` and `restore`: parse against
   ## the mode's synopsis, decide whether the positionals are a branch or
   ## paths, and hand off to the branch switch or the path restore.
-  let o = parse(options, args, names[mode], synopses[mode])
+  let o = case mode
+          of mCheckout: parse(checkoutOptions, args, names[mode], synopses[mode])
+          of mSwitch: parse(switchOptions, args, names[mode], synopses[mode])
+          of mRestore: parse(restoreOptions, args, names[mode], synopses[mode])
   # `--ours` is stage 2 and `--theirs` stage 3; naming both is nonsense, and
   # the one written last is the one git acts on.
   var stage = 0

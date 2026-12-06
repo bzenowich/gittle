@@ -194,9 +194,13 @@ proc replay(c: Ctx, todo: seq[Oid], k: Kind, recordOrigin, noCommit,
   if seq0: repo.removeState(sequencerDir)
 
 const
-  synopsis = "[--no-edit] [-x] [-n] <commit>…\n--continue | --skip | --quit | --abort"
+  synopses: array[Kind, string] = [
+    "[--no-edit] [-x] [-n] <commit>…\n--continue | --skip | --quit | --abort",
+    "[--no-edit] [-n] <commit>…\n--continue | --skip | --quit | --abort"]
+  # `-x` is cherry-pick's alone: git's `revert` rejects it (`builtin/revert.c`
+  # adds it only `if (opts->action == REPLAY_PICK)`).
+  xRow = opt("-x", help = "append `(cherry picked from commit …)` to the message")
   options = [
-    opt("-x", help = "append `(cherry picked from commit …)` to the message"),
     opt("-n|--no-commit", help = "apply to the index and tree, do not commit"),
     opt("--no-edit", help = "never open the editor"),
     opt("-e|--edit", okRefused,
@@ -218,7 +222,8 @@ proc run(c: Ctx, argv: seq[string], k: Kind): int =
   ## The one body behind `cherry-pick` and `revert`: parse, then either
   ## continue/skip/quit/abort a stopped operation or start replaying the
   ## named commits.
-  let o = parse(options, argv, k.verb, synopsis)
+  let o = if k == pkCherry: parse(@[xRow] & @options, argv, k.verb, synopses[k])
+          else: parse(options, argv, k.verb, synopses[k])
   let recordOrigin = o.has "x"
   let noCommit = o.has "no-commit"
   let noEdit = o.has "no-edit"
