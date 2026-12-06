@@ -12,7 +12,7 @@ const
 # -- pretty printing --------------------------------------------------------
 
 proc prettyPrint(obj: GitObject) =
-  ## `-p`: a tree as `ls-tree` shows it, a commit or tag as its raw text.
+  ## `-p`: a tree as git's `ls-tree` shows it, a commit or tag as its raw text.
   case obj.kind
   of otTree:
     # `<mode> <type> <oid>\t<name>`, with the mode padded to six octal digits.
@@ -25,8 +25,8 @@ proc prettyPrint(obj: GitObject) =
 # -- batch mode -------------------------------------------------------------
 
 proc emitFormat(fmt: string, o: Oid, kind: ObjectType, size: int) =
-  ## `--batch`'s vocabulary is three atoms wide; the interpolation itself is
-  ## the same one `for-each-ref` uses.
+  ## `--batch`'s vocabulary is three atoms wide; the `%(atom)` syntax around
+  ## it is git's `for-each-ref` one (util.nim's `interpolate`).
   stdout.write interpolate(fmt, proc (atom: string): string =
     case atom
     of "objectname": $o

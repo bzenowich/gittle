@@ -295,7 +295,7 @@ proc storeFetchHead(repo: Repository, map: seq[Mapped], url: string) =
 # The operation
 # ---------------------------------------------------------------------------
 
-proc receivePack*(repo: Repository, conn: Conn, wants, haves: seq[Oid],
+proc receivePack(repo: Repository, conn: Conn, wants, haves: seq[Oid],
                   includeTag, quiet: bool, thin = true): Oid =
   ## Take the packfile, and put it in the object store only if it survives
   ## every check.  The temporary lives in `objects/pack/` so that the rename
@@ -303,10 +303,9 @@ proc receivePack*(repo: Repository, conn: Conn, wants, haves: seq[Oid],
   ## pack installed -- its own checksum -- or the null ID when nothing new
   ## arrived.
   ##
-  ## `thin` is the one thing `gc` asks for differently (docs/minimize.md
-  ## §3.4): a fetch takes a thin pack and appends the bases it is missing,
-  ## while `gc` wants the file the server sends to stand on its own, so
-  ## that no base is copied out of the pack it is about to keep.
+  ## A fetch takes a thin pack and appends the bases it is missing.  `thin`
+  ## is always true now: the one caller that wanted a pack standing on its
+  ## own was `gc` (docs/minimize.md §3.4), cut in docs/minimize-3.md.
   let dir = repo.objDirs[0] / "pack"
   createDir(dir)
   let tmp = dir / ("tmp_gittle_" & $getCurrentProcessId() & ".pack")

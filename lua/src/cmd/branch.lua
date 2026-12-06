@@ -1,9 +1,10 @@
 -- `branch` -- list, create, rename and delete branches.
 --
 -- A branch is a file in `refs/heads/` holding one object ID; everything here
--- is bookkeeping around that.  The listing borrows only the *selection* from
--- `for-each-ref` (`collectRefs`, `RefFilter` in cmd/foreachref) and renders
--- its own columns (docs/minimize-2.md B5).
+-- is bookkeeping around that.  git lists branches through a `for-each-ref`
+-- format (`builtin/branch.c:build_format`); gittle has no format engine
+-- (docs/minimize-3.md), so the listing renders its own columns and borrows
+-- only the *selection* (`collectRefs`, `RefFilter` in reflist).
 --
 -- Besides the ref, a branch is its reflog, its `branch.<name>.*` config and
 -- possibly HEAD; a rename moves all four.  `-d` asks whether the tip is
@@ -110,7 +111,7 @@ local function listBranches(c, f, kinds, verbose, useColor)
   local remotePrefix = (kinds.remote and not kinds["local"]) and "" or "remotes/"
 
   local headBranch = repository.headRefName(repo)
-  local rows = require("cmd.foreachref").collectRefs(repo, prefixes, f)
+  local rows = require("reflist").collectRefs(repo, prefixes, f)
 
   local function shownName(r)
     if str.startsWith(r.rf.name, heads) then return r.rf.name:sub(#heads + 1) end
@@ -275,7 +276,7 @@ local function renameBranch(c, oldName, newName, force)
   local repo = cli.repo(c)
   local store = repository.refs(repo)
   local old, dest = heads .. oldName, heads .. newName
-  util.failIf(not refname.isValidRefname(dest, {}), "'" .. newName .. "' is not a valid branch name")
+  util.failIf(not refname.isValidShortName(heads, newName), "'" .. newName .. "' is not a valid branch name")
   local r = refs.readRef(store, old)
   util.failIf(not refs.found(r), "no branch named '" .. oldName .. "'")
   util.failIf(refs.found(refs.readRef(store, dest)) and not force,
@@ -335,7 +336,7 @@ local options = {
   cli.opt { "-u|--set-upstream-to|--unset-upstream", "refused",
             help = "trimmed (docs/minimize-2.md B4); an upstream is branch.<name>.remote and .merge, and push -u writes them" },
   cli.opt { "--sort|--format|--points-at|--no-contains|--merged|--no-merged|--edit-description",
-            "refused", help = "trimmed (docs/minimize.md §3, B4); use for-each-ref refs/heads" },
+            "refused", help = "trimmed (docs/minimize.md §3, B4)" },
 }
 
 ---Entry point: parse, then dispatch on which job the options and
@@ -345,10 +346,10 @@ local options = {
 ---@return integer
 function M.cmdBranch(c, args)
   local o = cli.parse(options, args, "branch", synopsis)
-  local fe = require "cmd.foreachref"
-  local f = { patterns = {}, contains = {}, noContains = {}, merged = {}, noMerged = {},
-              pointsAt = {}, matchAsPath = false, count = 0 }
-  fe.applyFilterOpts(c, o, f)
+  local f = { patterns = {}, contains = {} }
+  for _, v in ipairs(o:vals("contains")) do
+    f.contains[#f.contains + 1] = revision.resolveCommittish(cli.repo(c), v == "" and "HEAD" or v)
+  end
   local kinds = nil
   local track, trackGiven = false, false
   local useColor = color.isTty()   -- git's `color.ui=auto`

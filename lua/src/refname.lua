@@ -9,7 +9,7 @@
 -- caller allows one level (HEAD and the pseudorefs).
 --
 -- Every glob metacharacter is forbidden, so a ref name is always safe to
--- hand a matcher as a literal (`reffilter` relies on that).
+-- hand a matcher as a literal (`reflist` relies on that).
 --
 -- Lua: the flag set `{rfAllowOneLevel}` is a table; `{allowOneLevel = true}`
 -- and `{"allowOneLevel"}` are both accepted.
@@ -53,6 +53,18 @@ function M.isValidRefname(name, flags)
     if not checkComponent(p) then return false end
   end
   return true
+end
+
+---A name a user may give a new branch or tag: a valid ref under `prefix`, and
+---also not `HEAD` and not starting with `-`.  Both are legal refnames, and both
+---would be read back as something else -- the current commit, or an option
+---(`refs.c:check_branch_ref`, `check_tag_ref`).
+---@param prefix string
+---@param name string
+---@return boolean
+function M.isValidShortName(prefix, name)
+  return name ~= "" and name:byte(1) ~= 45 and name ~= "HEAD" and
+    M.isValidRefname(prefix .. name)
 end
 
 -- The inverse of the DWIM lookup in refs: strip the first prefix that applies.

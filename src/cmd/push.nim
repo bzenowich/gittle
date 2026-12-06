@@ -36,7 +36,6 @@
 import std/[os, strutils]
 import ../cli, ../oid, ../packwrite, ../refspec, ../remotes, ../repository,
        ../revwalk, ../transport, ../util
-import gc as cmdgc
 
 
 type
@@ -329,14 +328,4 @@ proc cmdPush*(c: Ctx, args: seq[string]): int =
         stderr.write "branch '" & b & "' set up to track '" &
                      rem.name & "/" & prettify(u.dst) & "'.\n"
   if rejected: return 1
-  # Automatic housekeeping, where git runs `maintenance run --auto` after a
-  # commit or a fetch: the end of a successful push is the moment the server
-  # holds everything worth packing, and the threshold is git's own
-  # (`gc.auto`, 6700 by default; 0 turns it off).
-  let threshold = repo.cfg.getInt("gc.auto", 6700)
-  if rem.name.len > 0 and threshold > 0 and
-     cmdgc.looseObjectEstimate(repo) > threshold:
-    if not quiet:
-      stderr.write "Auto packing the repository with " & rem.name & "'s help.\n"
-    cmdgc.gcRepository(c, rem.name, full = false, quiet = true)
   0

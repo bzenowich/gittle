@@ -1,7 +1,7 @@
 -- `log` -- show commit history.
 --
--- The walk and `rev-list`'s whole option surface live in `revision.lua`;
--- what is left here is what `rev-list` does not do: the pretty formats and
+-- The walk and git's `rev-list` option surface live in `revision.lua`;
+-- what is left here is what a bare walk does not do: the pretty formats and
 -- the patch underneath each commit (log.nim has the long version).
 --
 -- * Between a commit and its diff goes one blank line, none after `oneline`,
@@ -13,21 +13,43 @@
 --   it is a file, else an error naming both; `--` settles it.
 
 local cli, color, diffcore, oid = require "cli", require "color", require "diffcore", require "oid"
-local pretty, regex, repository = require "pretty", require "regex", require "repository"
+local pretty, repository = require "pretty", require "repository"
 local revision, revwalk, str = require "revision", require "revwalk", require "str"
 local util = require "util"
 
 local M = {}
 
+---Patterns are **fixed strings** (docs/minimize-3.md §7.4): git's are regular
+---expressions, and for a pattern with no operator in it the two select the
+---same commits.  A pattern that has one is refused unless `-F` says it is
+---meant literally -- matching it as a string would quietly answer a different
+---question than git does.
 ---@class Limiters
----@field grep Regex[]
----@field author Regex[]
----@field committer Regex[]
+---@field grep string[]
+---@field author string[]
+---@field committer string[]
+---@field icase boolean
 
----Does any pattern match?
-local function anyMatch(pats, s)
+---Check one pattern: without `-F`, a regex operator means the user wanted a
+---regular expression, which gittle no longer has.  A `.` is let through and
+---matched literally: it is in every e-mail address, and git's `.` matches a
+---superset of what a literal one does.
+---@param pat string
+---@param literal boolean
+---@return string
+local function fixedPattern(pat, literal)
+  util.failIf(not literal and pat:find("[%[%]%(%)%*%+%?{}|%^%$\\]") ~= nil,
+              "'" .. pat .. "' contains a regular-expression operator; gittle matches " ..
+              "fixed strings only (docs/minimize-3.md), so add -F to search for it literally")
+  return pat
+end
+
+---Does any pattern occur in `s` (ASCII case folded under `-i`)?
+---@param l Limiters
+local function anyMatch(l, pats, s)
+  local hay = l.icase and str.lower(s) or s
   for _, p in ipairs(pats) do
-    if regex.matches(p, s) then return true end
+    if hay:find(l.icase and str.lower(p) or p, 1, true) then return true end
   end
   return false
 end
@@ -38,20 +60,20 @@ end
 ---@param c Commit
 local function selects(l, c)
   if #l.author > 0 and
-     not anyMatch(l.author, c.author.name .. " <" .. c.author.email .. ">") then
+     not anyMatch(l, l.author, c.author.name .. " <" .. c.author.email .. ">") then
     return false
   end
   if #l.committer > 0 and
-     not anyMatch(l.committer, c.committer.name .. " <" .. c.committer.email .. ">") then
+     not anyMatch(l, l.committer, c.committer.name .. " <" .. c.committer.email .. ">") then
     return false
   end
-  if #l.grep > 0 and not anyMatch(l.grep, c.message) then return false end
+  if #l.grep > 0 and not anyMatch(l, l.grep, c.message) then return false end
   return true
 end
 
 local synopsis = "[<options>] [<commit>…] [[--] <path>…]"
 local options = {
-  cli.opt { "--full-diff|--follow|--graph|--min-parents|--max-parents|--ancestry-path|--cherry-pick|--cherry-mark|--boundary|--simplify-by-decoration|--simplify-merges|--objects|--walk-reflogs|--author-date-order|--children|--source", "refused", help = "docs/04, docs/07" },
+  cli.opt { "--full-diff|--follow|--graph|--min-parents|--max-parents|--ancestry-path|--cherry-pick|--cherry-mark|--boundary|--simplify-by-decoration|--simplify-merges|--objects|--walk-reflogs|--author-date-order|--topo-order|--date-order|--parents|--no-walk|--do-walk|--children|--source", "refused", help = "docs/04, docs/07, docs/minimize-3.md" },
   cli.opt { "--oneline", help = "one line per commit: abbreviated ID and subject" },
   cli.opt { "--abbrev-commit|--no-abbrev-commit|--all-match|--invert-grep",
             "refused", help = "docs/minimize-2.md §B4" },
@@ -63,14 +85,13 @@ local options = {
   cli.opt { "--pretty|--format", "optValue", key = "format", arg = "[=<format>]",
             noValue = "medium",
             help = "the commit format: oneline, medium, full, fuller, raw, format:<fmt>" },
-  cli.opt { "--grep", "value", arg = "<pattern>", help = "commits whose message matches; repeatable" },
-  cli.opt { "--author", "value", arg = "<pattern>", help = "commits whose author matches" },
-  cli.opt { "--committer", "value", arg = "<pattern>", help = "commits whose committer matches" },
+  cli.opt { "--grep", "value", arg = "<string>", help = "commits whose message contains it; repeatable" },
+  cli.opt { "--author", "value", arg = "<string>", help = "commits whose author contains it" },
+  cli.opt { "--committer", "value", arg = "<string>", help = "commits whose committer contains it" },
   cli.opt { "-i|--regexp-ignore-case", help = "match case-insensitively" },
-  cli.opt { "-F|--fixed-strings", help = "patterns are literal strings" },
-  cli.opt { "-E|--extended-regexp", help = "POSIX ERE, which is what gittle always uses (plan.md 6.4)" },
-  cli.opt { "-G|--basic-regexp|-P|--perl-regexp", "refused",
-            help = "patterns are POSIX extended regular expressions, always (docs/07)" },
+  cli.opt { "-F|--fixed-strings", help = "take a pattern with regex operators literally" },
+  cli.opt { "-E|--extended-regexp|-G|--basic-regexp|-P|--perl-regexp", "refused",
+            help = "patterns are fixed strings (docs/minimize-3.md)" },
 }
 
 ---The three option tables, concatenated as Nim's `@a & @b & @c`.
@@ -105,23 +126,21 @@ function M.cmdLog(c, args)
   local ri = revision.initRevInput()
   ---@type PrettyOpts
   local opts = { kind = "medium", format = "", dateMode = pretty.parseDateMode(""),
-                 abbrev = 0, abbrevCommit = false, decorate = false,
-                 showParents = false, nulTerminate = false, now = util.dateNow() }
+                 abbrev = 0, abbrevCommit = false, decorate = false, now = util.dateNow() }
   local decorateMode = "auto"
   local abbrevLen = 0
   local dopts = diffcore.defaultDiffOpts()
   dopts.color = color.isTty()   -- `color.ui=auto`; `--color`/`--no-color` override
   diffcore.applyDiffOpts(p, dopts)
   ---@type Limiters
-  local lim = { grep = {}, author = {}, committer = {} }
+  local lim = { grep = {}, author = {}, committer = {}, icase = false }
   local greps, authors, committers = {}, {}, {}
-  local icase, fixed, extended = false, false, false
+  local fixed = false
   -- In order: a revision, a walk option and `--not` depend on what preceded.
   for k, v in p:occurrences() do
     if k == "" then revision.addRevisionArg(w, ri, v)
     elseif k == "--" then ri.seenDashDash = true
     elseif revision.applyWalkOpt(w, ri, k, v) then -- consumed
-    elseif k == "parents" then opts.showParents = true
     elseif k == "oneline" then opts.kind = "oneline"; opts.abbrevCommit = true
     elseif k == "no-decorate" then decorateMode = "no"
     elseif k == "decorate" then decorateMode = v == "" and "short" or v
@@ -131,16 +150,13 @@ function M.cmdLog(c, args)
     elseif k == "grep" then greps[#greps + 1] = v
     elseif k == "author" then authors[#authors + 1] = v
     elseif k == "committer" then committers[#committers + 1] = v
-    elseif k == "regexp-ignore-case" then icase = true
+    elseif k == "regexp-ignore-case" then lim.icase = true
     elseif k == "fixed-strings" then fixed = true
-    elseif k == "extended-regexp" then extended = true
     end
   end
-  for _, g in ipairs(greps) do lim.grep[#lim.grep + 1] = regex.compileRegex(g, icase, fixed, extended) end
-  for _, g in ipairs(authors) do lim.author[#lim.author + 1] = regex.compileRegex(g, icase, fixed, extended) end
-  for _, g in ipairs(committers) do
-    lim.committer[#lim.committer + 1] = regex.compileRegex(g, icase, fixed, extended)
-  end
+  for _, g in ipairs(greps) do lim.grep[#lim.grep + 1] = fixedPattern(g, fixed) end
+  for _, g in ipairs(authors) do lim.author[#lim.author + 1] = fixedPattern(g, fixed) end
+  for _, g in ipairs(committers) do lim.committer[#lim.committer + 1] = fixedPattern(g, fixed) end
 
   util.failIf(not (decorateMode == "short" or decorateMode == "full" or
                    decorateMode == "auto" or decorateMode == "no"),
@@ -162,7 +178,6 @@ function M.cmdLog(c, args)
   local wantDiff = false
   for f in pairs(dopts.formats) do wantDiff = wantDiff or f ~= "none" end
   diffcore.checkDiffOpts(dopts)
-  opts.nulTerminate = dopts.nulTerminate
 
   -- `-S` and `--diff-filter` limit the commits too: one with no surviving
   -- pair is not shown (`log-tree.c:log_tree_commit`), and a merge never is.
@@ -170,7 +185,7 @@ function M.cmdLog(c, args)
   local bothFormats = dopts.formats.stat and dopts.formats.patch
 
   ---One commit, and its diff `text` under it if a format was asked for.  The
-  ---parents handed in are the rewritten ones under a pathspec.
+  ---parents handed in are the pruned ones under a pathspec.
   local function render(o, commit, parents, left, text, changed)
     local cc = {}
     for k, v in pairs(commit) do cc[k] = v end
@@ -216,7 +231,7 @@ function M.cmdLog(c, args)
     end
   end
 
-  local sep = pretty.entrySeparator(opts.kind, dopts.nulTerminate)
+  local sep = pretty.entrySeparator(opts.kind)
   local out = io.stdout
   for k, e in ipairs(entries) do
     if k > 1 then out:write(sep) end

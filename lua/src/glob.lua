@@ -1,8 +1,8 @@
 -- Shell-style glob matching -- **the** pattern matcher, for all of gittle.
 --
--- `.gitignore` rules, command-line pathspecs and `for-each-ref` patterns are
+-- `.gitignore` rules, command-line pathspecs and `branch`/`tag` patterns are
 -- one matcher with three thin adapters in front of it (ignore.lua,
--- pathspec.lua, reffilter.lua).  This is git's `wildmatch.c` cut down to the
+-- pathspec.lua, reflist.lua).  This is git's `wildmatch.c` cut down to the
 -- syntax git's documentation promises:
 --
 --   `?`        one character

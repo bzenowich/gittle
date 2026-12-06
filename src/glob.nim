@@ -1,6 +1,6 @@
 ## Shell-style glob matching -- **the** pattern matcher, for all of gittle.
 ##
-## `.gitignore` rules, command-line pathspecs and `for-each-ref` patterns look
+## `.gitignore` rules, command-line pathspecs and `branch`/`tag` patterns look
 ## like three pattern languages, and they are one matcher with three thin
 ## adapters in front of it.  This module is the matcher: git's `wildmatch.c`
 ## cut down to the syntax git's own documentation promises.
@@ -20,9 +20,8 @@
 ## | `gfPathname` | `*` and `?` refuse to cross a `/`; `**` is the opt-out |
 ## | `gfIgnoreCase` | ASCII case folding on every literal comparison |
 ##
-## Pathname mode is the whole subtlety.  With it, `refs/*` names the refs
-## directly under `refs/` and not every ref in the repository, and `*.c` in a
-## pathspec means a `.c` file in *this* directory.  Without it every wildcard
+## Pathname mode is the whole subtlety.  With it, `*.c` in a pathspec means a
+## `.c` file in *this* directory.  Without it every wildcard
 ## reaches everywhere, which is what a `.gitignore` pattern containing no
 ## slash wants, and what a bare `ls-files '*.c'` wants -- see `pathspec.nim`
 ## on why that surprises people.
@@ -33,7 +32,7 @@
 ## |---|---|
 ## | `ignore.nim` | `!` negation, `/` anchoring, the basename rule, precedence |
 ## | `pathspec.nim` | the `:(magic)` words, the cwd prefix, the subtree rule |
-## | `reffilter.nim` | matching the short name or the full name as a path |
+## | `reflist.nim` | matching the short name, `v*` rather than `refs/tags/v*` |
 ##
 ## Matching is recursive with a backtracking `*`.  The pathological input for
 ## that shape is a pattern of many consecutive stars, which no ref name or

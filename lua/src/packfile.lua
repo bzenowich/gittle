@@ -148,7 +148,7 @@ end
 ---@param p Pack
 ---@param i integer
 ---@return Oid
-function M.oidAt(p, i) return ffistring(p.idx + p.oidsAt + i * 20, 20) end
+local function oidAt(p, i) return ffistring(p.idx + p.oidsAt + i * 20, 20) end
 
 ---The pack offset of entry `i` (0-based): the 32-bit table, or the 64-bit
 ---one when the high bit says so.
@@ -216,7 +216,7 @@ function M.matching(p, pre)
   local i = lo
   return function()
     if i >= last then return nil end
-    local o = M.oidAt(p, i)
+    local o = oidAt(p, i)
     if not oidm.matches(pre, o) then i = last; return nil end
     i = i + 1
     return o
@@ -556,7 +556,7 @@ function M.storedDelta(p, offset)
   if kind == "ofs-delta" then
     local i = offsetToIndex(p, baseOffset --[[@as integer]])
     if i < 0 then return oidm.null, "" end
-    base = M.oidAt(p, i)
+    base = oidAt(p, i)
   elseif kind == "ref-delta" then
     base = baseOid
   else

@@ -1,7 +1,7 @@
 ## Trees: building one from the index, filling the index from one, and walking
 ## one recursively.
 ##
-## ## Why write-tree is a single pass
+## ## Why writing a tree is a single pass
 ##
 ## A tree object lists only its *immediate* children, so turning a flat index
 ## into a tree looks like it needs a grouping pass and a sort.  It does not,
@@ -46,7 +46,7 @@ proc sortTreeEntries(entries: var seq[TreeEntry]) =
   sort(entries, proc (a, b: TreeEntry): int =
     cmp(treeSortKey(a.name, a.mode), treeSortKey(b.name, b.mode)))
 
-proc formatTree*(entries: seq[TreeEntry]): string =
+proc formatTree(entries: seq[TreeEntry]): string =
   ## The bytes of a tree object: `<octal mode> <name>\0<20 raw bytes>` per
   ## entry, with **no leading zero on the mode** -- a directory is stored as
   ## `40000`, not `040000`.  The padded six-digit form is what `cat-file -p`
@@ -105,13 +105,13 @@ iterator walkTree*(repo: Repository, root: Oid, prefix = "",
                    descend: proc (e: TreeEntry): bool {.closure.} = nil): TreeEntry =
   ## Every entry in a tree, depth first and in tree order, with `name` carrying
   ## the full path from the tree that was asked for.  A directory is yielded
-  ## *before* its contents, which is what `ls-tree -t` prints and what
-  ## `read-tree` can skip over.
+  ## *before* its contents, which is the order git's `ls-tree -t` prints and
+  ## what filling the index skips over.
   ##
   ## `descend` decides, per directory, whether to walk into it; `nil` means
-  ## always.  It is a decision rather than a flag because `ls-tree` needs it to
-  ## be one: without `-r` it still descends into a directory when a path
-  ## argument names something below it (`builtin/ls-tree.c:show_recursive`).
+  ## always.  It is a decision rather than a flag because `log -- <path>`
+  ## needs it to be one: it enters only a directory the pathspec can reach
+  ## into (`mightMatchDir`, in revwalk.nim).
   ##
   ## Iterative rather than recursive: Nim iterators cannot recurse, and a stack
   ## also means a pathological tree cannot exhaust the real one.  Children are

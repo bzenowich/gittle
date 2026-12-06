@@ -81,7 +81,7 @@ proc doSwitch(c: Ctx, target: string, newBranch: string, forceBranch: bool,
   # and the commit itself otherwise.
   var destRef = ""
   if newBranch.len > 0:
-    failIf(not isValidRefname(heads & newBranch, {}),
+    failIf(not isValidShortName(heads, newBranch),
            "'" & newBranch & "' is not a valid branch name")
     let existing = repo.refs.readRef(heads & newBranch)
     failIf(existing.found and not forceBranch,

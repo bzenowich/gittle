@@ -324,8 +324,9 @@ end
 ---Take the packfile and install it only if it survives every check.  The
 ---temporary lives in `objects/pack/` so the installing rename never crosses
 ---a filesystem.  Returns the installed pack's name, or the null ID when
----nothing new arrived.  `thin` (default true) is what `gc` turns off, to
----get a pack that stands on its own (docs/minimize.md §3.4).
+---nothing new arrived.  `thin` is always true now: the one caller that
+---wanted a pack standing on its own was `gc` (docs/minimize.md §3.4), cut
+---in docs/minimize-3.md.
 ---@param repo Repository
 ---@param conn Conn
 ---@param wants Oid[]
@@ -334,7 +335,7 @@ end
 ---@param quiet boolean
 ---@param thin? boolean
 ---@return Oid
-function M.receivePack(repo, conn, wants, haves, includeTag, quiet, thin)
+local function receivePack(repo, conn, wants, haves, includeTag, quiet, thin)
   if thin == nil then thin = true end
   local dir = path.join(repo.objDirs[1], "pack")
   sys.mkdirAll(dir)
@@ -527,7 +528,7 @@ function M.fetchFrom(repo, rem, opt)
 
     if #wants > 0 then
       -- Progress only when there is a terminal to draw it on.
-      M.receivePack(repo, conn, wants, negotiationHaves(repo), not opt.noTags,
+      receivePack(repo, conn, wants, negotiationHaves(repo), not opt.noTags,
                     opt.quiet or not sys.isatty(2))
       indexpack.checkConnected(repo, wants)
     end

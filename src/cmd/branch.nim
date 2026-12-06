@@ -1,13 +1,11 @@
 ## `branch` -- list, create, rename and delete branches.
 ##
 ## A branch is a file in `refs/heads/` holding one object ID.  Everything
-## below is bookkeeping around that fact, and the listing is a `for-each-ref`
-## with a format built for it -- which is literally how git does it
-## (`builtin/branch.c:build_format`).  git builds that format as a string and
-## runs it through `ref-filter.c`; gittle no longer has an atom grammar to run
-## it through (docs/minimize-2.md B5), so `listBranches` renders its own
-## columns and borrows only the *selection* -- `collectRefs` and `RefFilter`,
-## in `cmd/foreachref.nim`.
+## below is bookkeeping around that fact.  git lists branches by building a
+## `for-each-ref` format and running it through `ref-filter.c`
+## (`builtin/branch.c:build_format`); gittle has no format engine
+## (docs/minimize-3.md), so `listBranches` renders its own columns and borrows
+## only the *selection* -- `collectRefs` and `RefFilter`, in `reflist.nim`.
 ##
 ## ## The three things a branch is, besides a ref
 ##
@@ -32,25 +30,23 @@
 ##
 ## `--sort`, `--format`, `--points-at`, `--no-contains`, `--no-merged` and
 ## `--edit-description` came out in the minimisation pass (docs/minimize.md
-## §3): a survey of use found none of them, and `for-each-ref refs/heads`
-## answers the first five.  Each refuses by name rather than being ignored.
+## §3): a survey of use found none of them.  Each refuses by name rather
+## than being ignored.
 ##
 ## The second pass (docs/minimize-2.md B4) re-measured the same two logs and
-## took three more: `--merged`, which `for-each-ref --merged refs/heads`
-## answers, and the two upstream verbs `-u`/`--set-upstream-to` and
+## took three more: `--merged`, and the two upstream verbs `-u`/`--set-upstream-to` and
 ## `--unset-upstream`, which are `branch.<name>.remote` and `.merge` in the
 ## config and nothing else -- `push -u` and `checkout -b --track` are how an
 ## upstream actually gets set, and both go through `setBranchUpstream` still.
 ## `--contains` (5 uses), `-vv`, `-a`, `-r`, `-m`, `-f`, `--list` and
 ## `--show-current` -- everything the logs do use -- stay, as do the verbs
-## `-d`/`-D` and `-q`/`-t`/`--no-track`, which `checkout` and `worktree` reach
+## `-d`/`-D` and `-q`/`-t`/`--no-track`, which `checkout` reaches
 ## through this file's own procs.
 
 import std/[os, strutils]
 import ../cli, ../color, ../commitobj, ../config, ../refname, ../refs,
-       ../repository, ../revision, ../revwalk, ../sequencer, ../util,
-       ../worktrees
-import foreachref
+       ../reflist, ../repository, ../revision, ../revwalk, ../sequencer,
+       ../util, ../worktrees
 
 
 const heads = refsPrefix & "heads/"
@@ -302,7 +298,7 @@ proc renameBranch(c: Ctx, oldName, newName: string, force: bool) =
   let repo = c.repo
   let old = heads & oldName
   let dest = heads & newName
-  failIf(not isValidRefname(dest, {}),
+  failIf(not isValidShortName(heads, newName),
          "'" & newName & "' is not a valid branch name")
   let r = repo.refs.readRef(old)
   failIf(not r.found, "no branch named '" & oldName & "'")
@@ -362,7 +358,7 @@ const
     opt("-u|--set-upstream-to|--unset-upstream", okRefused,
         help = "trimmed (docs/minimize-2.md B4); an upstream is branch.<name>.remote and .merge, and push -u writes them"),
     opt("--sort|--format|--points-at|--no-contains|--merged|--no-merged|--edit-description",
-        okRefused, help = "trimmed (docs/minimize.md §3, B4); use for-each-ref refs/heads"),
+        okRefused, help = "trimmed (docs/minimize.md §3, B4)"),
   ]
 
 proc cmdBranch*(c: Ctx, args: seq[string]): int =
@@ -371,7 +367,8 @@ proc cmdBranch*(c: Ctx, args: seq[string]): int =
   ## rename, create, or list.
   let o = parse(options, args, "branch", synopsis)
   var f = RefFilter()
-  applyFilterOpts(c, o, f)
+  for v in o.vals("contains"):
+    f.contains.add c.repo.resolveCommittish(if v.len == 0: "HEAD" else: v)
   var kinds: set[range[0 .. 1]] = {}
   var track, trackGiven = false
   var color = isTty()   # git's `color.ui=auto`; `--color`/`--no-color` below can override

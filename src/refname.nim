@@ -26,7 +26,7 @@
 ## This module has no glob in it, and the forbidden set is why: every character
 ## [glob.nim](glob.nim) would treat as a metacharacter is banned from a ref
 ## name outright, so a ref name is always safe to hand a matcher as a literal
-## and never needs escaping first.  `reffilter.nim` relies on that.
+## and never needs escaping first.  `reflist.nim` relies on that.
 
 import std/strutils
 
@@ -61,6 +61,14 @@ func isValidRefname*(name: string, flags: set[RefnameFlag] = {}): bool =
   for p in parts:
     if not checkComponent(p): return false
   true
+
+func isValidShortName*(prefix, name: string): bool =
+  ## A name a user may give a new branch or tag: a valid ref under `prefix`,
+  ## and also not `HEAD` and not starting with `-`.  Both are legal refnames,
+  ## and both would be read back as something else -- the current commit, or
+  ## an option (`refs.c:check_branch_ref`, `check_tag_ref`).
+  name.len > 0 and name[0] != '-' and name != "HEAD" and
+    isValidRefname(prefix & name)
 
 # -- shortening -------------------------------------------------------------
 #

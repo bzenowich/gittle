@@ -404,17 +404,6 @@ function M.cmdPush(c, args)
     end
   end
   if rejected then return 1 end
-  -- Automatic housekeeping: the end of a successful push is the moment the
-  -- server holds everything worth packing, and the threshold is git's
-  -- (`gc.auto`, 6700 by default; 0 turns it off).
-  local cmdgc = require "cmd.gc"
-  local threshold = config.getInt(repo.cfg, "gc.auto", 6700)
-  if #rem.name > 0 and threshold > 0 and cmdgc.looseObjectEstimate(repo) > threshold then
-    if not quiet then
-      io.stderr:write("Auto packing the repository with " .. rem.name .. "'s help.\n")
-    end
-    cmdgc.gcRepository(c, rem.name, false, true)
-  end
   return 0
 end
 

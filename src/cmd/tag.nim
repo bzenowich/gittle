@@ -20,13 +20,12 @@
 ##                           (blank line)
 ##     <message>
 ##
-## Listing is `for-each-ref` over `refs/tags/` -- `collectRefs` in
-## `cmd/foreachref.nim` -- printing names, and nothing else.  The selection and formatting options `tag` once
+## Listing is `collectRefs` (`reflist.nim`) over `refs/tags/`, printing
+## names and nothing else.  The selection and formatting options `tag` once
 ## shared with `branch` (`--contains`, `--merged`, `--points-at`, `--sort`,
 ## `--format`) and the `-n<num>` annotation listing were trimmed in the
 ## minimisation pass (docs/minimize.md §3): a survey of use found `tag -l`
-## and nothing more, and `for-each-ref refs/tags` answers every other
-## question.  The second pass took `-F <file>` for the same reason
+## and nothing more.  The second pass took `-F <file>` for the same reason
 ## (docs/minimize-2.md B4): a message from a file is `-m "$(cat file)"`.
 ## Each refuses by name rather than being silently ignored.
 ## Taking `-n<num>` out is also what lets `tag` bundle short options like
@@ -34,8 +33,7 @@
 
 import std/strutils
 import ../cli, ../commitobj, ../ident, ../objects, ../oid,
-       ../refname, ../refs, ../repository, ../revision, ../util
-import foreachref
+       ../reflist, ../refname, ../refs, ../repository, ../revision, ../util
 
 const tagsPrefix = refsPrefix & "tags/"
 
@@ -67,7 +65,7 @@ const
         help = "gittle neither makes nor checks signatures (plan.md decision 5)"),
     opt("-e|--edit|--cleanup|--trailer|--create-reflog", okRefused, help = "docs/08"),
     opt("-n|--sort|--format|--contains|--no-contains|--merged|--no-merged|--points-at",
-        okRefused, help = "trimmed (docs/minimize.md §3); use for-each-ref refs/tags"),
+        okRefused, help = "trimmed (docs/minimize.md §3)"),
   ]
 
 proc cmdTag*(c: Ctx, args: seq[string]): int =
@@ -101,7 +99,7 @@ proc cmdTag*(c: Ctx, args: seq[string]): int =
   if rest.len > 0 and not list:
     failIf(rest.len > 2, o.use)
     let name = rest[0]
-    failIf(not isValidRefname(tagsPrefix & name, {}),
+    failIf(not isValidShortName(tagsPrefix, name),
            "'" & name & "' is not a valid tag name.")
     let full = tagsPrefix & name
     let existing = repo.refs.readRef(full)

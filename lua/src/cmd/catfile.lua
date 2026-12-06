@@ -16,7 +16,7 @@ local defaultFormat = "%(objectname) %(objecttype) %(objectsize)"
 
 -- -- pretty printing --------------------------------------------------------
 
----`-p`: a tree as `ls-tree` shows it, a commit or tag as its raw text.
+---`-p`: a tree as git's `ls-tree` shows it, a commit or tag as its raw text.
 local function prettyPrint(kind, data)
   if kind == "tree" then
     -- `<mode> <type> <oid>\t<name>`, with the mode padded to six octal digits.
@@ -31,8 +31,8 @@ end
 
 -- -- batch mode -------------------------------------------------------------
 
----`--batch`'s vocabulary is three atoms wide; the interpolation itself is
----the same one `for-each-ref` uses.
+---`--batch`'s vocabulary is three atoms wide; the `%(atom)` syntax around
+---it is git's `for-each-ref` one (util.lua's `interpolate`).
 local function emitFormat(fmt, o, kind, size)
   stdout:write(util.interpolate(fmt, function(atom)
     if atom == "objectname" then return oid.hex(o)

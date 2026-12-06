@@ -1,5 +1,5 @@
 -- How a commit is printed: dates, the built-in formats, `format:` and
--- decoration.  Shared by `log`, `show`, `commit`'s summary and `rev-list`,
+-- decoration.  Shared by `log`, `show` and `commit`'s summary,
 -- because the version that lives in one command is the one the next command
 -- reimplements.
 --
@@ -196,8 +196,6 @@ end
 ---@field abbrev integer       how many digits an abbreviation starts at
 ---@field abbrevCommit boolean abbreviate the object name in the header line
 ---@field decorate boolean
----@field showParents boolean
----@field nulTerminate boolean `-z`: records end with NUL, not newline
 ---@field now integer
 
 local builtinPretty = { medium = "medium", oneline = "oneline",
@@ -271,7 +269,7 @@ end
 ---@param o string
 ---@param opts PrettyOpts
 ---@return string
-function M.headerName(repo, o, opts)
+local function headerName(repo, o, opts)
   if opts.abbrevCommit then return repository.uniqueAbbrev(repo, o, opts.abbrev) end
   return oid.hex(o)
 end
@@ -373,25 +371,18 @@ function M.formatOne(repo, o, c, opts, header, mark)
     -- prints not even the terminator (`log-tree.c:show_log`).
     if opts.format == "" then return "" end
     local s = expandFormat(repo, o, c, opts.format, opts)
-    if kind == "tFormat" then s = s .. (opts.nulTerminate and "\0" or "\n") end
+    if kind == "tFormat" then s = s .. "\n" end
     return s
   end
   local out = {}
   local function add(s) out[#out + 1] = s end
   if kind == "oneline" then
-    add(mark .. M.headerName(repo, o, opts))
-    if opts.showParents then
-      for _, p in ipairs(c.parents) do add(" " .. M.headerName(repo, p, opts)) end
-    end
+    add(mark .. headerName(repo, o, opts))
     add(decText .. " " .. commitobj.subject(c.message) .. "\n")
     return concat(out)
   end
 
-  add("commit " .. mark .. M.headerName(repo, o, opts) .. decText)
-  if opts.showParents then
-    for _, p in ipairs(c.parents) do add(" " .. M.headerName(repo, p, opts)) end
-  end
-  add("\n")
+  add("commit " .. mark .. headerName(repo, o, opts) .. decText .. "\n")
   add(header)
   -- `Merge:` -- not in `raw`, which shows every `parent` header verbatim.
   if #c.parents > 1 and kind ~= "raw" then
@@ -433,14 +424,11 @@ function M.emptyFormat(opts)
 end
 
 ---What goes *between* two rendered commits: nothing after formats that
----terminate their entries, else a blank line, or a NUL under `-z`.
+---terminate their entries, else a blank line.
 ---@param kind PrettyKind
----@param nulTerminate? boolean
 ---@return string
-function M.entrySeparator(kind, nulTerminate)
-  if kind == "oneline" or kind == "tFormat" then return "" end
-  if nulTerminate then return "\0" end
-  return "\n"
+function M.entrySeparator(kind)
+  return (kind == "oneline" or kind == "tFormat") and "" or "\n"
 end
 
 M.color = color   -- Nim's `export color`

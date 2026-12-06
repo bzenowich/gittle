@@ -163,7 +163,7 @@ proc openPack*(idxPath: string): Pack =
 
 # -- index lookup -----------------------------------------------------------
 
-func oidAt*(p: Pack, i: int): Oid {.inline.} =
+func oidAt(p: Pack, i: int): Oid {.inline.} =
   ## The `i`th object ID of the index, in sorted order.
   oidAtRaw(p.idx, p.oidsAt + i * OidLen)
 

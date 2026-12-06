@@ -13,10 +13,9 @@
 
 import std/[os, posix, strutils]
 import cli, config, util
-import cmd/hashobject, cmd/catfile
-import cmd/updateref, cmd/foreachref
-import cmd/revparse, cmd/revlist, cmd/mergebase, cmd/mergefile
-import cmd/lstree, cmd/writetree, cmd/lsfiles
+import cmd/catfile
+import cmd/revparse, cmd/mergebase
+import cmd/lsfiles
 import cmd/config as cmdconfig
 import cmd/init, cmd/add, cmd/log, cmd/commit, cmd/show
 import cmd/branch, cmd/tag, cmd/checkout, cmd/reset, cmd/reflog
@@ -25,14 +24,12 @@ import cmd/cherrypick, cmd/rebase
 import cmd/stash as cmdstash
 import cmd/diff as cmddiff
 import cmd/status as cmdstatus
-import cmd/grep as cmdgrep
-import cmd/clone, cmd/fetch, cmd/lsremote
+import cmd/clone, cmd/fetch
 import cmd/push as cmdpush, cmd/remote as cmdremote
 import cmd/pull as cmdpull
-import cmd/checkignore, cmd/rm as cmdrm, cmd/mv as cmdmv
+import cmd/rm as cmdrm, cmd/mv as cmdmv
 import cmd/clean as cmdclean
 import cmd/worktree as cmdworktree
-import cmd/gc as cmdgc
 
 const version = "gittle version 0.1.0"
 
@@ -43,11 +40,10 @@ proc usageText(): string
 type Command = tuple[name: string, run: proc (c: Ctx, args: seq[string]): int,
                      summary: string]
 
-const commands: array[47, Command] = [
+const commands: array[36, Command] = [
   ("add", cmdAdd, "stage content into the index"),
   ("branch", cmdBranch, "list, create, rename and delete branches"),
   ("cat-file", cmdCatFile, "inspect objects"),
-  ("check-ignore", cmdCheckIgnore, "say why a path is ignored"),
   ("checkout", cmdCheckout, "switch branches, or restore files"),
   ("cherry-pick", cmdCherryPick, "replay existing commits onto this branch"),
   ("clean", cmdclean.cmdClean, "delete untracked files"),
@@ -56,18 +52,11 @@ const commands: array[47, Command] = [
   ("config", cmdconfig.cmdConfig, "read and write configuration"),
   ("diff", cmddiff.cmdDiff, "show changes between trees, index and working tree"),
   ("fetch", cmdFetch, "download objects and refs from a remote"),
-  ("for-each-ref", cmdForEachRef, "list refs through a format string"),
-  ("gc", cmdgc.cmdGc, "pack this repository's history, with the remote's help"),
-  ("grep", cmdgrep.cmdGrep, "search tracked content"),
-  ("hash-object", cmdHashObject, "compute, and optionally store, an object ID"),
   ("init", cmdInit, "create a repository"),
   ("log", cmdLog, "show commit history"),
   ("ls-files", cmdLsFiles, "list index and working-tree files"),
-  ("ls-remote", cmdLsRemote, "list the refs a remote advertises"),
-  ("ls-tree", cmdLsTree, "list a tree object's entries"),
   ("merge", cmdmerge.cmdMerge, "join another history into this one"),
   ("merge-base", cmdMergeBase, "find the common ancestor of two commits"),
-  ("merge-file", cmdMergeFile, "three-way merge of three files"),
   ("mv", cmdmv.cmdMv, "move or rename a tracked path"),
   ("pull", cmdpull.cmdPull, "fetch from a remote and integrate"),
   ("push", cmdpush.cmdPush, "send refs and objects to a remote"),
@@ -76,7 +65,6 @@ const commands: array[47, Command] = [
   ("remote", cmdremote.cmdRemote, "manage the set of named remotes"),
   ("reset", cmdReset, "move HEAD, the index and the working tree"),
   ("restore", cmdRestore, "restore working-tree and index files"),
-  ("rev-list", cmdRevList, "walk history and list the objects it reaches"),
   ("rev-parse", cmdRevParse, "resolve revisions and report repository layout"),
   ("rm", cmdrm.cmdRm, "remove files from the working tree and the index"),
   ("revert", cmdRevert, "undo commits with new commits"),
@@ -86,9 +74,7 @@ const commands: array[47, Command] = [
   ("status", cmdstatus.cmdStatus, "report working tree state"),
   ("switch", cmdSwitch, "change branches"),
   ("tag", cmdTag, "create, list and delete tags"),
-  ("update-ref", cmdUpdateRef, "create, update and delete refs"),
   ("worktree", cmdworktree.cmdWorktree, "manage linked working trees"),
-  ("write-tree", cmdWriteTree, "write the index out as a tree"),
   ("version", proc (c: Ctx, args: seq[string]): int = (echo version; 0),
    "print the version"),
   ("help", proc (c: Ctx, args: seq[string]): int = (echo usageText(); 0),

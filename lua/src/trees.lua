@@ -1,7 +1,7 @@
 -- Trees: building one from the index, filling the index from one, and
 -- walking one recursively.
 --
--- **Why write-tree is a single pass.**  Index entries sort by raw path bytes;
+-- **Why writing a tree is a single pass.**  Index entries sort by raw path bytes;
 -- tree entries sort by name with an implicit `/` after a directory name (so
 -- `foo.txt` < tree `foo`, since `.` is 0x2E and `/` 0x2F).  Under both rules
 -- everything under `foo/` is one contiguous run sitting exactly where the tree
@@ -43,7 +43,7 @@ end
 ---entry, **no leading zero** on the mode (`40000`, not `040000`) -- R1.
 ---@param entries TreeEntry[]
 ---@return string
-function M.formatTree(entries)
+local function formatTree(entries)
   local out = {}
   for i = 1, #entries do
     local e = entries[i]
@@ -76,7 +76,7 @@ local function writeTreeFrom(repo, entries, start, prefix)
     end
   end
   sortTreeEntries(children)
-  return repository.writeObject(repo, "tree", M.formatTree(children)), i
+  return repository.writeObject(repo, "tree", formatTree(children)), i
 end
 
 ---Write the index out as a tree, and every subtree.  An unmerged entry is
@@ -100,8 +100,8 @@ end
 
 ---Every entry in a tree, depth first and in tree order, `name` carrying the
 ---full path.  A directory is yielded *before* its contents.  `descend(e)`
----decides per directory whether to walk in (nil: always) -- `ls-tree`
----without `-r` needs that (`builtin/ls-tree.c:show_recursive`).
+---decides per directory whether to walk in (nil: always) -- `log -- <path>`
+---needs that, to enter only what the pathspec can reach (revwalk.lua).
 ---Iterative, with an explicit stack: children pushed in reverse so popping
 ---yields them in order.
 ---@param repo Repository

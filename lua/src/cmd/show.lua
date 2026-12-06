@@ -83,8 +83,7 @@ function M.cmdShow(c, args)
                       args, "show", synopsis, false, false)
   ---@type PrettyOpts
   local opts = { kind = "medium", format = "", dateMode = pretty.parseDateMode(""),
-                 abbrev = 0, abbrevCommit = false, decorate = false,
-                 showParents = false, nulTerminate = false, now = util.dateNow() }
+                 abbrev = 0, abbrevCommit = false, decorate = false, now = util.dateNow() }
   local dopts = diffcore.defaultDiffOpts()
   dopts.color = color.isTty()   -- `color.ui=auto`; `--color`/`--no-color` override
   diffcore.applyDiffOpts(p, dopts)
@@ -115,7 +114,6 @@ function M.cmdShow(c, args)
   -- `show` patches by default; `log` does not.
   if next(dopts.formats) == nil then dopts.formats = { patch = true } end
   diffcore.checkDiffOpts(dopts)
-  opts.nulTerminate = dopts.nulTerminate
 
   opts.abbrev = abbrevLen > 0 and abbrevLen or repository.autoAbbrev(repo)
   if abbrevLen > 0 then dopts.abbrev = abbrevLen end
@@ -146,7 +144,7 @@ function M.cmdShow(c, args)
         -- A blank before every commit but the first (`log-tree.c`, `shown_one`).
         local commit = commitobj.parseCommit(data)
         if not revwalk.changesPaths(repo, commit, ps) then break end
-        if shownOne then out:write(pretty.entrySeparator(opts.kind, dopts.nulTerminate)) end
+        if shownOne then out:write(pretty.entrySeparator(opts.kind)) end
         out:write(withDiff(o, commit))
       elseif kind == "tag" then
         -- A bare newline whatever the format: `builtin/log.c` prints a tag

@@ -576,8 +576,6 @@ end
 ---@field skip integer
 ---@field reverse boolean
 ---@field leftRight boolean
----@field count boolean
----@field objects boolean
 ---@field inputGiven boolean   a revision or ref option was seen (`rev_input_given`)
 
 ---A fresh RevInput.
@@ -585,8 +583,7 @@ end
 function M.initRevInput()
   return { notMode = false, pathsStarted = false, points = {}, specs = {},
            seenDashDash = false, maxCount = -1, skip = 0, reverse = false,
-           leftRight = false, count = false, objects = false,
-           inputGiven = false }
+           leftRight = false, inputGiven = false }
 end
 
 ---`--since` / `--until`: seconds since the epoch, from a raw count or
@@ -606,20 +603,15 @@ end
 local pseudoOpt = { all = "--all", branches = "--branches", tags = "--tags",
                     remotes = "--remotes" }
 
----docs/04: the options `log` and `rev-list` share.  The command replays
+---docs/04: git's `rev-list` options, as `log` takes them (and `cherry-pick`'s ranges).  The command replays
 ---`o:occurrences()` in order and hands each to `applyWalkOpt`.
 M.walkOptions = {
   cli.opt { "--first-parent", help = "follow only the first parent of a merge" },
   cli.opt { "--not", help = "negate every revision after it" },
   cli.opt { "--merges", help = "merge commits only" },
   cli.opt { "--no-merges", help = "no merge commits" },
-  cli.opt { "--topo-order", help = "children before parents, branches kept together" },
-  cli.opt { "--date-order", help = "children before parents, by date" },
   cli.opt { "--reverse", help = "oldest first" },
   cli.opt { "--left-right", help = "mark which side of a symmetric difference each commit is on" },
-  cli.opt { "--count", help = "print how many commits, not which" },
-  cli.opt { "--objects", help = "list the trees and blobs reached, too" },
-  cli.opt { "--stdin", help = "read revisions from standard input as well" },
   cli.opt { "--all", help = "every ref" },
   cli.opt { "--branches", "optValue", arg = "[=<glob>]", help = "every branch" },
   cli.opt { "--tags", "optValue", arg = "[=<glob>]", help = "every tag" },
@@ -646,27 +638,8 @@ function M.applyWalkOpt(w, ri, k, v)
   elseif k == "not" then ri.notMode = true
   elseif k == "merges" then w.minParents = 2
   elseif k == "no-merges" then w.maxParents = 1
-  elseif k == "topo-order" then w.order = "topo"
-  elseif k == "date-order" then w.order = "date"
   elseif k == "reverse" then ri.reverse = true
   elseif k == "left-right" then ri.leftRight = true
-  elseif k == "count" then ri.count = true
-  elseif k == "objects" then ri.objects = true
-  elseif k == "stdin" then
-    -- One revision, or one long option, per line.
-    for _, line in ipairs(str.splitLines(io.stdin:read("*a") or "")) do
-      if line ~= "" then
-        local handled = false
-        if str.startsWith(line, "--") then
-          local eq = find(line, "=", 1, true)
-          local key = eq and eq > 1 and sub(line, 3, eq - 1) or sub(line, 3)
-          handled = M.applyWalkOpt(w, ri, key, eq and eq > 1 and sub(line, eq + 1) or "")
-        end
-        if not handled and M.addRevArg(repo, line, ri.notMode, ri.points) then
-          ri.inputGiven = true
-        end
-      end
-    end
   elseif pseudoOpt[k] then
     ri.inputGiven = true   -- `revision.c:init_all_refs_cb`
     M.addPseudo(repo, k --[[@as RevPseudo]], v, ri.notMode, ri.points)
@@ -710,7 +683,7 @@ end
 ---Seed the walk from what the pass collected.  `defaultHead` (default
 ---true) starts at HEAD when no revision or ref option was given at all
 ---(`revs->rev_input_given`; `log ^v1.0` prints nothing), as `log` does and
----`rev-list` does not.
+---`cherry-pick` does not.
 ---@param w RevWalk
 ---@param ri RevInput
 ---@param defaultHead? boolean
@@ -724,7 +697,7 @@ function M.finishRevInput(w, ri, defaultHead)
     table.insert(ri.points, 1, point(o, false, false, F.headRef))
   end
   for _, p in ipairs(ri.points) do
-    -- Tags are peeled here; only `--objects` wants the tag object itself.
+    -- Tags are peeled here rather than in the grammar: `log v1.0` walks the commit.
     revwalk.start(w, (R.peelTo(w.repo, p.oid, "commit")), p.uninteresting, p.left)
   end
   local pathspec = require "pathspec"

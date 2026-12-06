@@ -1,10 +1,10 @@
 ## `log` -- show commit history.
 ##
 ## Phase 4 landed the walk and the formatting, phase 5 the diff and the
-## limiting patterns, and phase 6 the rest of docs/04 -- which is `rev-list`'s
-## whole option surface, parsed by the same code in `revision.nim`.  What is
-## left in this file is what `rev-list` does not do: the pretty formats and
-## the patch underneath each commit.
+## limiting patterns, and phase 6 the rest of docs/04 -- git's `rev-list`
+## option surface, parsed in `revision.nim`.  What is left in this file is
+## what a bare walk does not do: the pretty formats and the patch underneath
+## each commit.
 ##
 ## ## What separates a commit from its diff
 ##
@@ -24,8 +24,9 @@
 ## otherwise it is an error naming both possibilities.  `--` settles it, which
 ## is why scripts should use it and why the error message says so.
 
+import std/strutils
 import ../cli, ../commitobj, ../diffcore, ../ident, ../oid, ../pretty,
-       ../regex, ../repository, ../revision, ../revwalk, ../util
+       ../repository, ../revision, ../revwalk, ../util
 
 
 type Limiters = object
@@ -38,30 +39,49 @@ type Limiters = object
   ## that rule, `--all-match` (AND the message group too) and `--invert-grep`,
   ## are cut: neither occurs in the tool-call logs of docs/minimize.md §2.2,
   ## and both refuse by name (docs/minimize-2.md §B4).
-  grep, author, committer: seq[Regex]
+  ##
+  ## Patterns are **fixed strings** (docs/minimize-3.md §7.4): git's are
+  ## regular expressions, and for a pattern with no operator in it the two
+  ## select the same commits.  A pattern that has one is refused unless `-F`
+  ## says it is meant literally -- matching it as a string would quietly
+  ## answer a different question than git does.
+  grep, author, committer: seq[string]
+  icase: bool
 
-proc anyMatch(pats: seq[Regex], s: string): bool =
-  ## Does any pattern match?
+proc fixedPattern(pat: string, literal: bool): string =
+  ## Check one pattern: without `-F`, a regex operator means the user wanted a
+  ## regular expression, which gittle no longer has.
+  ## A `.` is let through and matched literally: it is in every e-mail
+  ## address, and git's `.` matches a superset of what a literal one does.
+  failIf(not literal and pat.contains({'[', ']', '(', ')', '*', '+', '?',
+                                       '{', '}', '|', '^', '$', '\\'}),
+         "'" & pat & "' contains a regular-expression operator; gittle matches " &
+         "fixed strings only (docs/minimize-3.md), so add -F to search for it literally")
+  pat
+
+proc anyMatch(l: Limiters, pats: seq[string], s: string): bool =
+  ## Does any pattern occur in `s` (ASCII case folded under `-i`)?
+  let hay = if l.icase: s.toLowerAscii else: s
   for p in pats:
-    if p.matches(s): return true
+    if hay.contains(if l.icase: p.toLowerAscii else: p): return true
   false
 
 proc selects(l: Limiters, c: Commit): bool =
   ## The identity a pattern is matched against is `Name <email>`, which is the
   ## `author` header with its timestamp removed (`grep.c:strip_timestamp`).
   if l.author.len > 0 and
-     not anyMatch(l.author, c.author.name & " <" & c.author.email & ">"):
+     not l.anyMatch(l.author, c.author.name & " <" & c.author.email & ">"):
     return false
   if l.committer.len > 0 and
-     not anyMatch(l.committer, c.committer.name & " <" & c.committer.email & ">"):
+     not l.anyMatch(l.committer, c.committer.name & " <" & c.committer.email & ">"):
     return false
-  if l.grep.len > 0 and not anyMatch(l.grep, c.message): return false
+  if l.grep.len > 0 and not l.anyMatch(l.grep, c.message): return false
   true
 
 const
   synopsis = "[<options>] [<commit>…] [[--] <path>…]"
   options = [
-    opt("--full-diff|--follow|--graph|--min-parents|--max-parents|--ancestry-path|--cherry-pick|--cherry-mark|--boundary|--simplify-by-decoration|--simplify-merges|--objects|--walk-reflogs|--author-date-order|--children|--source", okRefused, help = "docs/04, docs/07"),
+    opt("--full-diff|--follow|--graph|--min-parents|--max-parents|--ancestry-path|--cherry-pick|--cherry-mark|--boundary|--simplify-by-decoration|--simplify-merges|--objects|--walk-reflogs|--author-date-order|--topo-order|--date-order|--parents|--no-walk|--do-walk|--children|--source", okRefused, help = "docs/04, docs/07, docs/minimize-3.md"),
     opt("--oneline", help = "one line per commit: abbreviated ID and subject"),
     opt("--abbrev-commit|--no-abbrev-commit|--all-match|--invert-grep",
         okRefused, help = "docs/minimize-2.md §B4"),
@@ -73,14 +93,13 @@ const
     opt("--pretty|--format", okOptValue, key = "format", arg = "[=<format>]",
         noValue = "medium",
         help = "the commit format: oneline, medium, full, fuller, raw, format:<fmt>"),
-    opt("--grep", okValue, arg = "<pattern>", help = "commits whose message matches; repeatable"),
-    opt("--author", okValue, arg = "<pattern>", help = "commits whose author matches"),
-    opt("--committer", okValue, arg = "<pattern>", help = "commits whose committer matches"),
+    opt("--grep", okValue, arg = "<string>", help = "commits whose message contains it; repeatable"),
+    opt("--author", okValue, arg = "<string>", help = "commits whose author contains it"),
+    opt("--committer", okValue, arg = "<string>", help = "commits whose committer contains it"),
     opt("-i|--regexp-ignore-case", help = "match case-insensitively"),
-    opt("-F|--fixed-strings", help = "patterns are literal strings"),
-    opt("-E|--extended-regexp", help = "POSIX ERE, which is what gittle always uses (plan.md 6.4)"),
-    opt("-G|--basic-regexp|-P|--perl-regexp", okRefused,
-        help = "patterns are POSIX extended regular expressions, always (docs/07)"),
+    opt("-F|--fixed-strings", help = "take a pattern with regex operators literally"),
+    opt("-E|--extended-regexp|-G|--basic-regexp|-P|--perl-regexp", okRefused,
+        help = "patterns are fixed strings (docs/minimize-3.md)"),
   ]
 
 proc cmdLog*(c: Ctx, args: seq[string]): int =
@@ -99,9 +118,7 @@ proc cmdLog*(c: Ctx, args: seq[string]): int =
   applyDiffOpts(p, dopts)
   var lim = Limiters()
   var greps, authors, committers: seq[string]
-  var icase = false
   var fixed = false
-  var extended = false
   # In order: a revision, a walk option and `--not` all depend on what came
   # before them.
   for (k, v) in p.occurrences:
@@ -120,13 +137,12 @@ proc cmdLog*(c: Ctx, args: seq[string]): int =
       of "grep": greps.add v
       of "author": authors.add v
       of "committer": committers.add v
-      of "regexp-ignore-case": icase = true
+      of "regexp-ignore-case": lim.icase = true
       of "fixed-strings": fixed = true
-      of "extended-regexp": extended = true
       else: discard
-  for g in greps: lim.grep.add compileRegex(g, icase, fixed, extended)
-  for g in authors: lim.author.add compileRegex(g, icase, fixed, extended)
-  for g in committers: lim.committer.add compileRegex(g, icase, fixed, extended)
+  for g in greps: lim.grep.add fixedPattern(g, fixed)
+  for g in authors: lim.author.add fixedPattern(g, fixed)
+  for g in committers: lim.committer.add fixedPattern(g, fixed)
 
   failIf(decorateMode notin ["short", "full", "auto", "no"],
          "invalid --decorate argument: " & decorateMode)
@@ -179,8 +195,8 @@ proc cmdLog*(c: Ctx, args: seq[string]): int =
   proc render(o: Oid, commit: Commit, parents: seq[Oid], left: bool,
               d: tuple[text: string, changed: bool]): string =
     ## One commit, and the diff `d` under it if any format was asked for.
-    # The parents handed in are the *rewritten* ones under a pathspec, so the
-    # printed ancestry only names commits that are in the output.
+    # The parents handed in are the *pruned* ones under a pathspec (revwalk.nim
+    # says why they are not rewritten), which is what `%P` and `Merge:` print.
     var c = commit
     c.parents = parents
     # The `<`/`>` mark has a space after it, and sits immediately before the

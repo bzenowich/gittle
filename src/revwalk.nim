@@ -165,8 +165,8 @@ proc push*(w: RevWalk, o: Oid, uninteresting = false, left = false) =
                      order: w.counter, oid: o)
 
 func isUninteresting*(w: RevWalk, o: Oid): bool =
-  ## Was this commit excluded?  `rev-list --objects` asks it of every parent
-  ## of every commit it shows, to find the boundary.
+  ## Was this commit excluded?  The object walk `push` uses asks it of every
+  ## parent of every commit it sends, to find the boundary.
   wfUninteresting in w.flags.getOrDefault(o)
 
 proc markUninteresting*(w: RevWalk, o: Oid) =
@@ -174,7 +174,7 @@ proc markUninteresting*(w: RevWalk, o: Oid) =
   ## wherever the mark is already set (`revision.c:mark_parents_uninteresting`).
   ##
   ## Doing it eagerly rather than as the queue reaches each commit is what
-  ## makes `rev-list side ^main` empty even when every commit carries the same
+  ## makes `log side ^main` empty even when every commit carries the same
   ## timestamp: `side` is already painted before the queue is touched, so the
   ## order the queue would have popped them in cannot matter.
   var stack = w.meta(o).parents
@@ -234,7 +234,7 @@ proc walkObjects*(repo: Repository, root: Oid, path: string,
         seen.incl e.oid
         if emit != nil: emit(e.oid, full)
 
-proc edgeTrees*(repo: Repository, w: RevWalk, commits: seq[Oid],
+proc edgeTrees(repo: Repository, w: RevWalk, commits: seq[Oid],
                 seen: var HashSet[Oid]) =
   ## **The edge.**  What the excluded side already has is exactly the trees of
   ## the shown commits' excluded *parents*, taken whole

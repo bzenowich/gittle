@@ -400,7 +400,7 @@ proc resolveCommittish*(repo: Repository, spec: string): Oid =
 
 proc resolveTree*(repo: Repository, spec: string): Oid =
   ## A `<tree-ish>` argument: a `<rev>`, peeled to the tree it names.  What
-  ## `ls-tree`, `read-tree` and `diff` take.
+  ## `checkout`, `reset` and `diff` take.
   repo.peelTo(repo.resolveRevish(spec), otTree).oid
 
 proc looksLikeRev*(repo: Repository, spec: string): bool =
@@ -595,10 +595,10 @@ proc addRevArg*(repo: Repository, arg: string, notMode: bool,
 # The shared option surface (docs/04)
 # ---------------------------------------------------------------------------
 #
-# `rev-list` has no options of its own: it *is* this list, and `log` takes the
-# same one with formatting bolted on.  Writing it twice would guarantee they
-# drift, so it is written once, here, as a single left-to-right pass -- which
-# it has to be anyway, because `--not` changes the meaning of every argument
+# git's `rev-list` has no options of its own: it *is* this list, and `log`
+# takes the same one with formatting bolted on.  It lives here rather than in
+# `cmd/log.nim` as the walk's half of that split, and it is a single
+# left-to-right pass because `--not` changes the meaning of every argument
 # after it and nothing else in git's option grammar does that.
 
 type RevInput* = object
@@ -610,7 +610,7 @@ type RevInput* = object
   specs*: seq[string]
   seenDashDash*: bool
   maxCount*, skip*: int
-  reverse*, leftRight*, count*, objects*: bool
+  reverse*, leftRight*: bool
   inputGiven: bool       ## a revision or a ref option was seen, even one
                          ## that matched nothing (`revs->rev_input_given`)
 
@@ -645,7 +645,7 @@ const pseudoOpt: array[RevPseudo, string] =
   ## only in their prefix, which `pseudoPrefix` already holds.
 
 const walkOptions* = [
-  ## docs/04: the `rev-list` options `log` and `rev-list` share.  Revisions
+  ## docs/04: git's `rev-list` options, as `log` takes them (and `cherry-pick`'s ranges).  Revisions
   ## interleave with these on the command line and the interleaving means
   ## something (`--not`), so the command replays `occurrences` in order and
   ## hands each option to `applyWalkOpt`.
@@ -653,13 +653,8 @@ const walkOptions* = [
   opt("--not", help = "negate every revision after it"),
   opt("--merges", help = "merge commits only"),
   opt("--no-merges", help = "no merge commits"),
-  opt("--topo-order", help = "children before parents, branches kept together"),
-  opt("--date-order", help = "children before parents, by date"),
   opt("--reverse", help = "oldest first"),
   opt("--left-right", help = "mark which side of a symmetric difference each commit is on"),
-  opt("--count", help = "print how many commits, not which"),
-  opt("--objects", help = "list the trees and blobs reached, too"),
-  opt("--stdin", help = "read revisions from standard input as well"),
   opt("--all", help = "every ref"),
   opt("--branches", okOptValue, arg = "[=<glob>]", help = "every branch"),
   opt("--tags", okOptValue, arg = "[=<glob>]", help = "every tag"),
@@ -683,22 +678,8 @@ proc applyWalkOpt*(w: RevWalk, ri: var RevInput, k, v: string): bool =
   of "not": ri.notMode = true
   of "merges": w.minParents = 2
   of "no-merges": w.maxParents = 1
-  of "topo-order": w.order = roTopo
-  of "date-order": w.order = roDate
   of "reverse": ri.reverse = true
   of "left-right": ri.leftRight = true
-  of "count": ri.count = true
-  of "objects": ri.objects = true
-  of "stdin":
-    # One revision, or one long option, per line.
-    for line in stdin.readAll().splitLines():
-      if line.len == 0: continue
-      if line.startsWith("--"):
-        let eq = line.find('=')
-        let key = if eq > 0: line[2 ..< eq] else: line[2 .. ^1]
-        if w.applyWalkOpt(ri, key, (if eq > 0: line[eq + 1 .. ^1] else: "")):
-          continue
-      if repo.addRevArg(line, ri.notMode, ri.points): ri.inputGiven = true
   of "all", "branches", "tags", "remotes":
     ri.inputGiven = true   # `revision.c:init_all_refs_cb`
     for kind, name in pseudoOpt:
@@ -736,9 +717,8 @@ proc addRevisionArg*(w: RevWalk, ri: var RevInput, arg: string) =
 proc finishRevInput*(w: RevWalk, ri: var RevInput, defaultHead = true) =
   ## Seed the walk from what the pass collected.
   ##
-  ## `log` with no revision starts at HEAD; `rev-list` does not -- git sets
-  ## that default per command (`revs->def`), and `rev-list --objects` with no
-  ## revision therefore lists nothing rather than the whole of HEAD.
+  ## `log` with no revision starts at HEAD; `cherry-pick` does not -- git sets
+  ## that default per command (`revs->def`).
   ##
   ## Only when *nothing* was asked for (`revision.c:setup_revisions`, `def`
   ## applies when `!rev_input_given`): `log ^v1.0` and a `--branches=x`
@@ -750,8 +730,8 @@ proc finishRevInput*(w: RevWalk, ri: var RevInput, defaultHead = true) =
            "' does not have any commits yet")
     ri.points.insert(RevPoint(oid: h.oid, name: headRef), 0)
   for p in ri.points:
-    # Tags are peeled here rather than in the grammar: `rev-list v1.0` walks
-    # the commit, and only `--objects` ever wants the tag object itself.
+    # Tags are peeled here rather than in the grammar: `log v1.0` walks the
+    # commit.
     w.start(w.repo.peelTo(p.oid, otCommit).oid, p.uninteresting, p.left)
   w.paths = parsePathspec(ri.specs, w.repo.prefix)
   w.limiting = not w.paths.isEmpty

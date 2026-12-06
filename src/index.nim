@@ -75,12 +75,11 @@ type
 
 func stage*(e: IndexEntry): int = int((e.flags and flagStageMask) shr 12)
 
-func skipWorktree*(e: IndexEntry): bool = (e.extFlags and extFlagSkipWorktree) != 0
 
 func cmpEntries*(a, b: IndexEntry): int =
   ## The index's sort order: path as raw bytes, then stage.  No locale, no
-  ## special casing of `/` -- which is exactly what makes `write-tree` a single
-  ## pass (see trees.nim).
+  ## special casing of `/` -- which is exactly what makes writing a tree a
+  ## single pass (see trees.nim).
   result = cmp(a.path, b.path)
   if result == 0: result = cmp(a.stage, b.stage)
 
@@ -176,8 +175,8 @@ proc skipExtensions(r: var Reader, endAt: int) =
   ##
   ## Every optional extension git defines is a cache (R3), so all of them are
   ## skipped -- and on write they are dropped rather than carried across, since
-  ## a cache tree that no longer matches the entries is a `write-tree` that
-  ## produces the wrong answer.
+  ## a cache tree that no longer matches the entries is a git `write-tree`
+  ## that produces the wrong answer.
   while r.pos + 8 <= endAt:
     let sig = r.data[r.pos ..< r.pos + 4]
     r.pos += 4
@@ -313,7 +312,7 @@ proc serializeIndex*(idx: Index): string =
     while (w.buf.len - start) mod 8 != 0: w.buf.add '\0'
 
   # No extensions: every one git defines is a cache (R3), and carrying a stale
-  # cache tree across a write would make `write-tree` produce the wrong tree.
+  # cache tree across a write would make git's `write-tree` produce the wrong tree.
   var c = initSha1()
   c.update(w.buf)
   let sum = toOid(c.finish())

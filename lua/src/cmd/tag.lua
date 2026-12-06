@@ -13,11 +13,11 @@
 --                             (blank line)
 --       <message>
 --
--- Listing is `for-each-ref` over `refs/tags/` (`collectRefs`), names only.
+-- Listing is `collectRefs` (reflist) over `refs/tags/`, names only.
 -- `--contains`, `--sort`, `--format`, `-n<num>`, `-F` and the rest were
 -- trimmed (docs/minimize.md §3, minimize-2.md B4) and refuse by name.
 
-local cli, commitobj, foreachref = require "cli", require "commitobj", require "cmd.foreachref"
+local cli, commitobj, reflist = require "cli", require "commitobj", require "reflist"
 local ident, oid, refname, refs = require "ident", require "oid", require "refname", require "refs"
 local repository, revision, str = require "repository", require "revision", require "str"
 local util = require "util"
@@ -51,7 +51,7 @@ local options = {
             help = "gittle neither makes nor checks signatures (plan.md decision 5)" },
   cli.opt { "-e|--edit|--cleanup|--trailer|--create-reflog", "refused", help = "docs/08" },
   cli.opt { "-n|--sort|--format|--contains|--no-contains|--merged|--no-merged|--points-at",
-            "refused", help = "trimmed (docs/minimize.md §3); use for-each-ref refs/tags" },
+            "refused", help = "trimmed (docs/minimize.md §3)" },
 }
 
 ---Entry point: parse, then delete, list, or create -- a plain ref, or a tag
@@ -93,7 +93,7 @@ function M.cmdTag(c, args)
   if #rest > 0 and not list then
     util.failIf(#rest > 2, o.use)
     local name = rest[1]
-    util.failIf(not refname.isValidRefname(tagsPrefix .. name, {}),
+    util.failIf(not refname.isValidShortName(tagsPrefix, name),
                 "'" .. name .. "' is not a valid tag name.")
     local full = tagsPrefix .. name
     local existing = refs.readRef(store, full)
@@ -117,7 +117,7 @@ function M.cmdTag(c, args)
     return 0
   end
 
-  for _, row in ipairs(foreachref.collectRefs(repo, { tagsPrefix }, { patterns = rest })) do
+  for _, row in ipairs(reflist.collectRefs(repo, { tagsPrefix }, { patterns = rest })) do
     util.echo(row.rf.name:sub(#tagsPrefix + 1))
   end
   return 0

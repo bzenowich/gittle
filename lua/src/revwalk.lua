@@ -14,7 +14,7 @@
 -- under the pathspec is hidden and only that parent followed.  The long-form
 -- explanation is in src/revwalk.nim.
 --
--- Lua-specific shapes, chosen for `rev-list --all` over ~80k commits:
+-- Lua-specific shapes, chosen for `log --all` over ~80k commits:
 --
 -- * **Flags** (`Table[Oid, set[WalkFlag]]`) are one table oid -> integer
 --   bitmask (`bit.bor`/`bit.band`): a number per commit, no set objects.
@@ -277,7 +277,7 @@ end
 ---@param path string
 ---@param seen table<Oid, boolean>
 ---@param emit? fun(o: Oid, p: string)
-function M.walkObjects(repo, root, path, seen, emit)
+local function walkObjects(repo, root, path, seen, emit)
   if seen[root] then return end
   seen[root] = true
   if emit then emit(root, path) end
@@ -285,7 +285,7 @@ function M.walkObjects(repo, root, path, seen, emit)
   for _, mode, name, o in objects.treeEntries(data) do
     local t = objects.modeType(mode)
     if t == "tree" then
-      M.walkObjects(repo, o, path == "" and name or path .. "/" .. name, seen, emit)
+      walkObjects(repo, o, path == "" and name or path .. "/" .. name, seen, emit)
     elseif t ~= "commit" and not seen[o] then
       seen[o] = true
       if emit then emit(o, path == "" and name or path .. "/" .. name) end
@@ -299,10 +299,10 @@ end
 ---@param w RevWalk
 ---@param commits Oid[]
 ---@param seen table<Oid, boolean>
-function M.edgeTrees(repo, w, commits, seen)
+local function edgeTrees(repo, w, commits, seen)
   for _, o in ipairs(commits) do
     for _, p in ipairs(parentsOf(w, o)) do
-      if M.isUninteresting(w, p) then M.walkObjects(repo, (meta(w, p)), "", seen) end
+      if M.isUninteresting(w, p) then walkObjects(repo, (meta(w, p)), "", seen) end
     end
   end
 end
@@ -748,12 +748,12 @@ function M.objectsBetween(repo, wants, haves)
   for e in M.walk(w) do commits[#commits + 1] = e.oid end
 
   local seen = {}
-  M.edgeTrees(repo, w, commits, seen)
+  edgeTrees(repo, w, commits, seen)
   local objs = {}
   util.extend(objs, tags)
   util.extend(objs, commits)
   local emit = function(x) objs[#objs + 1] = x end
-  for _, o in ipairs(commits) do M.walkObjects(repo, (meta(w, o)), "", seen, emit) end
+  for _, o in ipairs(commits) do walkObjects(repo, (meta(w, o)), "", seen, emit) end
   return objs
 end
 

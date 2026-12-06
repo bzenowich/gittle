@@ -60,7 +60,7 @@ local function doSwitch(c, target, newBranch, forceBranch, detach, force, quiet)
   -- created, the commit itself otherwise.
   local destRef = ""
   if #newBranch > 0 then
-    util.failIf(not refname.isValidRefname(heads .. newBranch, {}),
+    util.failIf(not refname.isValidShortName(heads, newBranch),
                 "'" .. newBranch .. "' is not a valid branch name")
     util.failIf(refs.found(refs.readRef(store, heads .. newBranch)) and not forceBranch,
                 "a branch named '" .. newBranch .. "' already exists")
