@@ -45,12 +45,10 @@
 ##   parser of English (`date.c:approxidate_careful`).  `--since` and
 ##   `--until` survive it by taking an ISO-8601 date only; see
 ##   `parseTimestamp`.
-## * `@{-<n>}` ("the branch I was on <n> checkouts ago", and so `checkout -`)
-##   is a backwards scan of HEAD's reflog counting `checkout: moving from`
-##   messages.  `headDescription` below scans the same log for a different
-##   question and is kept, because `status` prints its answer on every run.
 ## * `@{push}` needs a push refspec, which v1 does not model.
 ##
+## `@{-<n>}`, "the branch I was on <n> checkouts ago", is in because it is
+## what `checkout -` and `switch -` mean; see `priorCheckout`.
 ## `@{upstream}` needs only `branch.<name>.merge`, which `branch -u` writes
 ## here, so that one is in -- and it is the one `@{…}` form the logs do use.
 ## `<ref>@{<n>}` is in too, for a narrower reason: `stash@{2}` is the only way
@@ -142,6 +140,11 @@ proc headDescription*(repo: Repository): string =
     if sep < 0: break
     let target = m[sep + 4 .. ^1]
     detachedAt = log[i].newOid
+    # `checkout --detach` records `HEAD`, which is relative: it names the
+    # commit the entry moved to (`wt-status.c:grab_1st_switch`).
+    if target == "HEAD":
+      name = repo.uniqueAbbrev(detachedAt, repo.autoAbbrev)
+      break
     let d = repo.refs.dwimRef(target)
     var sameCommit = d.found and d.oid == detachedAt
     if d.found and not sameCommit:
@@ -164,6 +167,29 @@ proc headDescription*(repo: Repository): string =
   (if head.oid == detachedAt: "HEAD detached at " else: "HEAD detached from ") &
     name
 
+proc priorCheckout*(repo: Repository, name: string): string =
+  ## `@{-<n>}` as the name it stands for, or "" when `name` is not that
+  ## spelling or HEAD's reflog does not go back that far.  The reflog is the
+  ## only record: the <n>-th newest `checkout: moving from <a> to <b>` names
+  ## <a>, a branch name, or a full object ID if HEAD was detached
+  ## (`object-name.c:interpret_nth_prior_checkout`).  Callers that switch
+  ## branches put the answer in place of the expression, so that what is
+  ## printed and logged is the branch's own name, as git does.
+  if not (name.startsWith("@{-") and name.endsWith("}")): return ""
+  let digits = name[3 .. ^2]
+  if digits.len notin 1 .. 9 or not digits.allCharsInSet({'0' .. '9'}): return ""
+  var n = parseInt(digits)
+  const marker = "checkout: moving from "
+  let log = repo.refs.readReflog(headRef)
+  for i in countdown(log.high, 0):
+    let m = log[i].message
+    if not m.startsWith(marker): continue
+    dec n
+    if n == 0:
+      let sep = m.find(" to ", marker.len)
+      return (if sep < 0: "" else: m[marker.len ..< sep])
+  ""
+
 # ---------------------------------------------------------------------------
 # Layer 1: a name
 # ---------------------------------------------------------------------------
@@ -180,14 +206,11 @@ proc resolveName(repo: Repository, name: string): tuple[ok: bool, oid: Oid] =
     let head = name[0 ..< at]
     let arg = name[at + 2 .. ^2]
 
-    # `@{-<n>}` is refused rather than resolved.  It is the one `@{…}` form
-    # that names a *branch* and not an object ID, and the only record of the
-    # answer is a backwards scan of HEAD's reflog counting `checkout: moving
-    # from` messages (`refs.c:repo_dwim_log`).  Silence here would be the bad
-    # kind: `@{-1}` would fall through and be read as a path.
+    # `@{-<n>}` names a branch, not an object ID: resolve what it names.
     if head.len == 0 and arg.len > 0 and arg[0] == '-':
-      refuse("'@{" & arg & "}' is out of scope for gittle: name the branch, " &
-             "or find it in `gittle reflog`")
+      let prior = repo.priorCheckout(name)
+      if prior.len == 0: return (false, nullOid)
+      return repo.resolveName(prior)
 
     let refName = if head.len == 0: repo.headRefName
                   else:
@@ -212,7 +235,10 @@ proc resolveName(repo: Repository, name: string): tuple[ok: bool, oid: Oid] =
       refuse("'@{" & arg & "}' is not a reflog entry number, and gittle has " &
              "no @{<date>}: give a number, or a date to --since/--until")
     let n = parseInt(arg)
-    let log = repo.refs.readReflog(refName)
+    # `HEAD@{<n>}` is HEAD's own log, which a checkout or a reset that moves
+    # no branch still writes to; `@{<n>}` alone is the current branch's
+    # (`object-name.c:get_oid_basic`, and `@{u}` above still means the branch).
+    let log = repo.refs.readReflog(if head == "HEAD": headRef else: refName)
     let shown = if head.len > 0: head else: repo.refs.shortenRef(refName)
     failIf(log.len == 0, "log for '" & shown & "' is empty")
     failIf(n >= log.len,

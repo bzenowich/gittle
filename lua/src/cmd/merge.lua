@@ -46,6 +46,10 @@ local mergeState = { "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE" }
 ---@param o Oid
 ---@return string
 local function defaultMessage(repo, target, o)
+  -- `@{-<n>}` (`merge -`) is named here by what it stands for; the conflict
+  -- labels and the reflog keep it as typed (`builtin/merge.c:merge_name`).
+  local prior = revision.priorCheckout(repo, target)
+  if prior ~= "" then target = prior end
   local found, full = refs.dwimRef(repository.refs(repo), target)
   local what = "commit '" .. target .. "'"
   if found then
@@ -180,7 +184,8 @@ function M.cmdMerge(c, argv)
   failIf(#targets > 1, "merge one commit at a time: the octopus strategy is cut (docs/05)")
   failIf(not headFound, "merge into an unborn branch is out of scope for " ..
          "gittle v1; use 'gittle checkout' or 'gittle reset'")
-  local target = targets[1]
+  -- `merge -` is `@{-1}`, the branch you were on before (`builtin/merge.c`).
+  local target = targets[1] == "-" and "@{-1}" or targets[1]
   local ours = headOid
   if not revision.looksLikeRev(repo, target) then
     -- git's `help_unknown_ref`: no `error:`, status 1.

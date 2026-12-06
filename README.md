@@ -13,8 +13,8 @@ stays compatible enough to share a repository with real git.
 - **A transport client, not a server.** gittle clones from, fetches from and
   pushes to an ordinary git host over ssh. It does not host one.
 - **One static binary**, about 2.8 MB, with busybox-style `argv[0]` dispatch.
-- **9,837 lines of Nim** in 65 files, with every function documented. The
-  6,217 comment lines are not counted, because being readable is the point.
+- **9,863 lines of Nim** in 65 files, with every function documented. The
+  6,233 comment lines are not counted, because being readable is the point.
 - **Two runtime dependencies**: zlib, which is linked in, and `diff(1)` on
   `PATH`. The edit script comes from the `diff` every Unix has; gittle does
   the rest.
@@ -84,9 +84,9 @@ thing but leaves the wrong index is the failure most worth catching.
 | | |
 |---|---:|
 | commands | 29 |
-| lines of code (non-blank, non-comment) | 9,837 |
-| of which engine (`src/*.nim`, 39 files) | 6,897 |
-| of which commands (`src/cmd/*.nim`, 26 files) | 2,940 |
+| lines of code (non-blank, non-comment) | 9,863 |
+| of which engine (`src/*.nim`, 39 files) | 6,916 |
+| of which commands (`src/cmd/*.nim`, 26 files) | 2,947 |
 | oracle checks | 173 |
 | binary, dynamic / static | 1.9 MB / 2.8 MB |
 
@@ -157,7 +157,7 @@ command cannot document an option it does not have.
 | Staging | `add` (also `stage`), `rm`, `restore`, `reset` | pathspecs with `literal`, `glob`, `icase`, `top` and `exclude` magic; `reset --soft/--mixed/--hard` |
 | Inspection | `status`, `diff`, `log`, `show`, `reflog` | `status` in long, `-s` and `--porcelain` (v1) forms, plus `-z`. `diff` as a patch, `--stat`, `--numstat`, `--name-only`, `--name-status`, `-U<n>`, `-S` and `--diff-filter`, which also limit `log`. `--color` on all of them |
 | History | `rev-parse`, `merge-base`, `cat-file`, `ls-files` | `log` with `--reverse`, `--first-parent`, `--left-right`, `--merges`, `--grep`/`--author` (fixed strings), `--since`/`--until` (ISO dates) and `--pretty=<format>` including `format:<fmt>`; `merge-base --is-ancestor`; `cat-file -p`/`-t`/`-s`/`-e`/`--batch` |
-| Branches | `branch`, `checkout`, `switch`, `tag` | create, delete, rename, list, `--contains`; upstream tracking through `-t`, shown by `branch -vv` and `status` |
+| Branches | `branch`, `checkout`, `switch`, `tag` | create, delete, rename, list, `--contains`; `checkout -` and `switch -` go back to the previous branch, and `merge -` merges it; upstream tracking through `-t`, shown by `branch -vv` and `status` |
 | Merging | `merge`, `cherry-pick`, `revert`, `stash` | one three-way strategy, recursive over multiple merge bases, with byte-identical conflict markers. `merge`, `cherry-pick` and `revert` stop, resume and abort through the same on-disk sequencer state as git, so either tool can continue the other's. `status` recognises a rebase that git left in progress |
 | Remotes | `remote`, `fetch`, `pull`, `push` | ssh and local-path URLs, protocol v0; refspecs, `--force`, `--force-with-lease`, `--prune`, `--tags`, `-u`, `--dry-run`, and deleting with a refspec |
 | Working trees | — | gittle runs inside a linked worktree that git made. `checkout`, `switch` and `branch` refuse to move a branch that is checked out in another worktree. Making worktrees is left to git |
@@ -170,7 +170,7 @@ And the engine underneath them:
 | Packing | deltas are **reused, never searched for**. On git's own repository, copying the existing deltas through gives a 309 MiB pack where git's search gives 304 MiB ([`docs/plan.md`](docs/plan.md) R2) |
 | Index | reads v2, v3 and v4. Writes v2, or v3 when an entry needs extended flags, which is git's own rule. Handles racily-clean entries and the zeroed checksum `index.skipHash` writes |
 | Refs | the `files` backend: loose refs, `packed-refs`, symrefs, reflogs, and `HEAD` in a linked worktree |
-| Revisions | `HEAD~3`, `A^2`, `v1.0^{}`, `A..B`, `A...B`, `tree:path`, `:0:path`, `@{upstream}`, `stash@{2}` |
+| Revisions | `HEAD~3`, `A^2`, `v1.0^{}`, `A..B`, `A...B`, `tree:path`, `:0:path`, `@{upstream}`, `@{-1}`, `HEAD@{1}`, `stash@{2}` |
 | Ignore | `.gitignore` at every level, `info/exclude` and `core.excludesFile`, with git's rules for negation, anchoring, basenames and precedence |
 | Hooks | `pre-commit` and `commit-msg`, honoring `core.hooksPath`. `--no-verify` skips both |
 | Config | the `.gitconfig` format, multi-valued keys included (`include.path` and `includeIf` are not). Keys it reads: `core.bare`, `core.editor`, `core.excludesFile`, `core.hooksPath`, `core.logAllRefUpdates`, `user.name`, `user.email`, `init.defaultBranch`, `branch.autoSetupMerge`, `remote.pushDefault`, `status.relativePaths` and `advice.*` |
@@ -205,7 +205,7 @@ than silently ignored, and the oracle checks that it is.
 | **Delta search**: the window/depth machinery | R2: reuse the deltas that already exist and never search for new ones. See the measurement above |
 | **Most hooks** | Only `pre-commit` and `commit-msg` run. A hook that never runs is safer than one that runs at the wrong moment |
 | **Approxidate**: `--since="2 weeks ago"`, `main@{2 weeks ago}`, `--date=relative` | That would be a parser of English for one spelling. Only ISO 8601 dates are accepted |
-| **Revision spellings** `:/text`, `^{/regex}`, `@{-1}`, `@{push}`, `A^@`, `A^!`, `A^-<n>` | None of them appears in the logged invocations, and each needs a second walk or a second model. They are refused loudly rather than misread as a path |
+| **Revision spellings** `:/text`, `^{/regex}`, `@{push}`, `A^@`, `A^!`, `A^-<n>` | None of them appears in the logged invocations, and each needs a second walk or a second model. They are refused loudly rather than misread as a path |
 | **Notes, replace, bundle, archive, filter-branch, maintenance** | Not part of the daily loop |
 | **Foreign SCM bridges**: `svn`, `p4`, `cvs*` | Not in scope |
 | **A pager, and credential helpers** | gittle never pages output, and ssh does the authentication |

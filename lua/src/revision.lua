@@ -2,7 +2,7 @@
 -- into object IDs.  Three layers, as git's `object-name.c` has them:
 --
 -- 1. **A name**: a full or abbreviated ID, a ref through the DWIM rules, `@`,
---    `<ref>@{<n>}` (the reflog) and `@{upstream}`.
+--    `<ref>@{<n>}` (the reflog), `@{-<n>}` and `@{upstream}`.
 -- 2. **A `<rev>`**: a name with suffix operators applied right to left --
 --    `^<n>`, `~<n>`, `^{<type>}`, `^{}`, `<tree-ish>:<path>`, `:<n>:<path>`
 --    (`object-name.c:get_oid_1` scans from the right, recursively).
@@ -10,7 +10,7 @@
 --    are refused), and the walk options `log` takes.
 --
 -- Refused by name, not implemented: `:/<text>`, `^{/<text>}`, `@{<date>}`,
--- `@{-<n>}`, `@{push}` (src/revision.nim explains each).
+-- `@{push}` (src/revision.nim explains each).
 --
 -- Lua-specific:
 --
@@ -109,6 +109,8 @@ function M.headDescription(repo)
       if not sep then break end
       local target = sub(m, sep + 4)
       detachedAt = log[i].newOid
+      -- `HEAD` is relative: the commit the entry moved to (`wt-status.c:grab_1st_switch`).
+      if target == "HEAD" then name = R.uniqueAbbrev(repo, detachedAt); break end
       local found, full, doid = F.dwimRef(store, target)
       local sameCommit = found and doid == detachedAt
       if found and not sameCommit then
@@ -127,6 +129,29 @@ function M.headDescription(repo)
     end
   end
   return (headOid == detachedAt and "HEAD detached at " or "HEAD detached from ") .. name
+end
+
+---`@{-<n>}` as the name it stands for, or "" when `name` is not that spelling
+---or HEAD's reflog does not go back that far: the <n>-th newest `checkout:
+---moving from <a> to <b>` names <a> (`object-name.c:interpret_nth_prior_checkout`).
+---@return string
+function M.priorCheckout(repo, name)
+  local digits = name:match("^@{%-(%d+)}$")
+  if not digits or #digits > 9 then return "" end
+  local n = tonumber(digits)
+  local marker = "checkout: moving from "
+  local log = M.readReflog(repository().refs(repo), refs().headRef)
+  for i = #log, 1, -1 do
+    local m = log[i].message
+    if str.startsWith(m, marker) then
+      n = n - 1
+      if n == 0 then
+        local sep = find(m, " to ", #marker + 1, true)
+        return sep and sub(m, #marker + 1, sep - 1) or ""
+      end
+    end
+  end
+  return ""
 end
 
 -- ---------------------------------------------------------------------------
@@ -148,9 +173,10 @@ local function resolveName(repo, name)
     local head = sub(name, 1, at - 1)
     local arg = sub(name, at + 2, -2)
 
-    if head == "" and byte(arg, 1) == 45 then   -- '-'
-      refuse("'@{" .. arg .. "}' is out of scope for gittle: name the branch, " ..
-             "or find it in `gittle reflog`")
+    if head == "" and byte(arg, 1) == 45 then   -- '-': names a branch
+      local prior = M.priorCheckout(repo, name)
+      if prior == "" then return nil end
+      return resolveName(repo, prior)
     end
 
     local refName
@@ -177,7 +203,8 @@ local function resolveName(repo, name)
              "no @{<date>}: give a number, or a date to --since/--until")
     end
     local n = tonumber(arg)
-    local log = M.readReflog(store, refName)
+    -- `HEAD@{<n>}` is HEAD's own log; `@{<n>}` alone is the current branch's.
+    local log = M.readReflog(store, head == "HEAD" and F.headRef or refName)
     local shown = head ~= "" and head or F.shortenRef(store, refName)
     failIf(#log == 0, "log for '" .. shown .. "' is empty")
     failIf(n >= #log, "log for '" .. shown .. "' only has " .. #log .. " entries")

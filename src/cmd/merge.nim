@@ -55,6 +55,12 @@ proc defaultMessage(repo: Repository, target: string, oid: Oid): string =
   ## *unless the branch is `main` or `master`* -- git's default
   ## `merge.suppressDest` (`fmt-merge-msg.c`), on the grounds that merging into
   ## the trunk is the unremarkable case and does not need saying.
+  ##
+  ## `@{-<n>}` -- `merge -` -- is the one spelling named here by what it
+  ## stands for; the conflict labels and the reflog keep it as typed
+  ## (`builtin/merge.c:merge_name` expands it, nothing else does).
+  let prior = repo.priorCheckout(target)
+  let target = if prior.len > 0: prior else: target
   let d = repo.refs.dwimRef(target)
   var what = "commit '" & target & "'"
   if d.found:
@@ -188,7 +194,8 @@ proc cmdMerge*(c: Ctx, argv: seq[string]): int =
          "merge one commit at a time: the octopus strategy is cut (docs/05)")
   failIf(not head.found, "merge into an unborn branch is out of scope for " &
          "gittle v1; use 'gittle checkout' or 'gittle reset'")
-  let target = targets[0]
+  # `merge -` is `@{-1}`, the branch you were on before (`builtin/merge.c`).
+  let target = if targets[0] == "-": "@{-1}" else: targets[0]
   let ours = head.oid
   if not repo.looksLikeRev(target):
     # git's `help_unknown_ref`: a line with no `error:` on it and a status of

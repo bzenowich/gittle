@@ -5,7 +5,7 @@ the design rules, the scope cuts, the budget, and the build order. Then the
 current phase document in `docs/`.
 
 **v1 is feature-complete and minimised three times (last 2026-12-05).** 29
-commands, 9,837 lines of code, every function documented, `tests/oracle.sh`
+commands, 9,863 lines of code, every function documented, `tests/oracle.sh`
 green. [`docs/minimize.md`](docs/minimize.md), `minimize-2.md` and
 [`minimize-3.md`](docs/minimize-3.md) are the records of the passes: what was
 cut, why, and what it cost. The third cut to the working set a developer

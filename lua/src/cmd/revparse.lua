@@ -61,7 +61,8 @@ function M.cmdRevParse(c, args)
   local function emit(p)
     local text
     if (symbolic or abbrevRef) and p.name ~= "" then
-      local found, full = refs.dwimRef(store, p.name)
+      local prior = revision.priorCheckout(repo, p.name)
+      local found, full = refs.dwimRef(store, prior ~= "" and prior or p.name)
       if not found then return end
       text = abbrevRef and refs.shortenRef(store, full, strictRef) or full
     elseif symbolic or abbrevRef then

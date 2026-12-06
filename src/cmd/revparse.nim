@@ -61,7 +61,8 @@ proc cmdRevParse*(c: Ctx, args: seq[string]): int =
     ## ref, so that a script can filter refs out of a mixed list.
     var text = ""
     if (symbolic or abbrevRef) and p.name.len > 0:
-      let d = c.repo.refs.dwimRef(p.name)
+      let prior = c.repo.priorCheckout(p.name)
+      let d = c.repo.refs.dwimRef(if prior.len > 0: prior else: p.name)
       if not d.found: return
       text = if abbrevRef: c.repo.refs.shortenRef(d.full, strictRef) else: d.full
     elif symbolic or abbrevRef:

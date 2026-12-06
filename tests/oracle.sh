@@ -1791,14 +1791,15 @@ done
 # `:<n>:<path>` and `HEAD:nosuch` agree on stdout and on exit status 128 and
 # differ only in the stderr prose, which is the cut P6ERR=0 exists for.
 P6ERR=0 p6ro rev-parse ':1:a.txt'; P6ERR=0 p6ro rev-parse 'HEAD:nosuch'
-# `@{-<n>}` is cut (docs/minimize-2.md §B3): the branch you were on before
-# lives only in HEAD's reflog, and neither tool-call log types it once.  git
-# *resolves* it, so this cannot be a p6ro comparison -- what is asserted is
-# that gittle refuses and names the expression.  A swallowed refusal is the
-# failure that matters: it would be read as a pathspec.  The parent
-# shorthands `A^!`, `A^@` and `A^-<n>` are refused the same way
-# (docs/minimize-3.md).
-for x in '@{-1}' '@{-5}' 'HEAD^!' 'HEAD^@' 'HEAD^-1' 'HEAD^-9'; do
+# `@{-<n>}`, the branch you were on <n> checkouts ago, read from HEAD's
+# reflog: what it resolves to, the branch it names, and one past the end.
+p6ro rev-parse '@{-1}'; p6ro rev-parse '@{-9}'
+p6ro rev-parse --abbrev-ref '@{-1}'; p6ro rev-parse --symbolic-full-name '@{-1}'
+# The parent shorthands `A^!`, `A^@` and `A^-<n>` are cut (docs/minimize-3.md).
+# git *resolves* them, so this cannot be a p6ro comparison -- what is asserted
+# is that gittle refuses and names the expression.  A swallowed refusal is the
+# failure that matters: it would be read as a pathspec.
+for x in 'HEAD^!' 'HEAD^@' 'HEAD^-1' 'HEAD^-9'; do
   p6n=$((p6n+1))
   "$GITTLE" -C "$P6/fix" rev-parse "$x" >/dev/null 2>"$WORK/p6.eb" \
     && { p6ok=0; echo "  rev-parse $x was accepted"; }
@@ -2215,7 +2216,22 @@ PREP='echo z > newfile.txt'            p6mut checkout side
 P6DF='rm c.txt; mkdir c.txt; echo u > c.txt/u'
 P6GL='git init -q nest; echo x > nest/x; git update-index --add --cacheinfo 160000,1111111111111111111111111111111111111111,nest'
 PREP=$P6DF p6mut checkout -f HEAD~1
+# `checkout -` and `switch -` are `@{-1}`, read back from HEAD's reflog: one
+# each tool wrote, one git wrote, back across a detached HEAD (which the
+# reflog records as a full object ID), and the fixture's own, as it stands.
+PREP='$GITX checkout -q side'                     p6mut checkout -
+PREP='$GITX checkout -q side'                     p6mut switch -
+PREP='git checkout -q side; git checkout -q main' p6mut checkout @{-2}
+PREP='$GITX checkout -q --detach HEAD~1; $GITX checkout -q main' p6mut checkout -
+PREP='$GITX checkout -q --detach HEAD~1; $GITX checkout -q main' p6mut switch -
+PREP='$GITX checkout -q side; echo x > a.txt'     p6mut checkout - -- a.txt
+# `HEAD@{<n>}` is HEAD's own reflog, which a checkout writes and the branch's
+# does not; `@{<n>}` alone is the branch's.
+PREP='$GITX checkout -q side; $GITX checkout -q main' p6mut rev-parse HEAD@{1} HEAD@{2} @{1}
+PREP='$GITX checkout -q side; $GITX checkout -q main' p6mut reset --hard HEAD@{2}
 unset PREP
+p6mut checkout -;         p6mut switch -
+p6mut checkout --detach;  p6mut switch --detach
 [ $p6ok = 1 ] && { ok; report "checkout/switch/restore" "$p6n switches and restores, clean and dirty"; } \
               || bad "checkout/switch/restore"
 
@@ -2459,6 +2475,12 @@ unset PREP
 P6FIX="$P7/f5"; p6mut merge other
 P6FIX="$P7/f9";  p6mut merge topic; PREP='$GITX merge topic' p6mut status
 P6FIX="$P7/f10"; p6mut merge topic; PREP='$GITX merge topic' p6mut status
+# `merge -` is `@{-1}` (builtin/merge.c): the conflict labels and the reflog
+# keep `@{-1}` as typed, and only the commit message names the branch.
+P6PRIOR='$GITX checkout -q topic; $GITX checkout -q -'
+P6FIX="$P7/f1"; PREP=$P6PRIOR p6mut merge -
+P6FIX="$P7/f2"; PREP=$P6PRIOR p6mut merge -
+PREP=$P6PRIOR p6mut merge --no-ff --no-edit -
 unset PREP
 [ $p6ok = 1 ] && { ok; report "merge" "$p6n merges, conflicts and conclusions"; } \
               || bad "merge"

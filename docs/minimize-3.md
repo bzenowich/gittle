@@ -350,3 +350,35 @@ gittle both refuse the twelve spellings the shared tables used to accept.
 **9,837 lines**, −4: the dead code was −22, the separate tables for
 `checkout`/`switch`/`restore` and `cherry-pick`/`revert` +20, and the two
 duplicate `--abbrev` rows −2.
+
+## 10. Follow-up, 2026-12-06: `checkout -`, `switch -` and `merge -` come back
+
+`checkout -` and `switch -` -- back to the branch you were on before -- are
+part of the everyday working set the goal names, and their absence was worse
+than a refusal: `@{-1}` was refused, so `checkout -` fell through to being a
+pathspec and failed with "pathspec '-' did not match".  `priorCheckout`
+(`revision.nim`) reads the answer back from HEAD's reflog, the <n>-th newest
+`checkout: moving from <a> to <b>` naming <a>
+(`object-name.c:interpret_nth_prior_checkout`); `checkout` and `switch` put
+the name in place of the expression, and `rev-parse` resolves `@{-<n>}` and
+prints it under `--abbrev-ref`/`--symbolic-full-name`.  `merge -` is
+`@{-1}` too, and follows git in naming the branch only in the commit message:
+the conflict labels and the reflog keep `@{-1}` as typed
+(`builtin/merge.c:merge_name`).
+
+Testing it found three things git does that gittle did not:
+
+- a detached HEAD is recorded in the reflog as the **full** object ID, not
+  an abbreviation (`builtin/checkout.c:update_refs_for_switch`) -- a byte
+  difference in a file git reads, and the one `checkout -` reads back;
+- `checkout --detach` and `switch --detach` with no commit detach at HEAD;
+- a reflog entry that switched to `HEAD` is relative, and `status` shows the
+  commit it moved to (`wt-status.c:grab_1st_switch`);
+- `HEAD@{<n>}` read the current branch's reflog rather than HEAD's own, so
+  after a checkout `reset --hard HEAD@{1}` went somewhere else than git's;
+  `@{<n>}` alone is the branch's, and stays so.
+
+The oracle compares `checkout -`/`switch -` from a reflog each tool wrote,
+from one git wrote, across a detached HEAD, and with a path after `--`;
+`merge -` conflicting, fast-forwarding and with `--no-ff`; and `HEAD@{<n>}`
+against `@{<n>}` after a checkout.  **9,863 lines**, +26.

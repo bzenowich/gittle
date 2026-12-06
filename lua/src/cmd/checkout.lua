@@ -101,10 +101,11 @@ local function doSwitch(c, target, newBranch, forceBranch, detach, force, quiet)
   end
 
   -- The reflog names both ends, which `@{-1}` reads back -- so it is written
-  -- even when the branch does not move.
+  -- even when the branch does not move; a detached HEAD is the full object ID
+  -- (`builtin/checkout.c:update_refs_for_switch`).
   local headName = repository.headRefName(repo)
   local fromName = str.startsWith(headName, heads) and headName:sub(#heads + 1)
-                   or repository.uniqueAbbrev(repo, headOid)
+                   or require("oid").hex(headOid)
   -- Detaching records the argument as typed: that is what `HEAD@{1}` and the
   -- "detached at" description read back.
   local toName = #destRef > 0 and destRef:sub(#heads + 1) or target
@@ -302,6 +303,16 @@ local function run(c, args, mode)
                      false, false)
   end
 
+  -- `checkout -` and `switch -` are `@{-1}`, replaced by the name it stands
+  -- for before anything else looks at it; with no such checkout in the
+  -- reflog, `checkout -` stays a pathspec, as git leaves it.
+  if mode ~= "restore" and #rest > 0 then
+    local x = rest[1] == "-" and "@{-1}" or rest[1]
+    local prior = revision.priorCheckout(repo, x)
+    if prior ~= "" then rest[1] = prior
+    elseif mode == "switch" then rest[1] = x end
+  end
+
   -- `checkout` restores as soon as any path is named; `<tree-ish> <paths>`
   -- needs no `--` when the first argument resolves.
   if mode == "checkout" and #newBranch == 0 and (#specs > 0 or #rest > 1 or
@@ -317,13 +328,11 @@ local function run(c, args, mode)
   util.failIf(#rest > 1, o.use)
   local target
   if #rest > 0 then target = rest[1]
-  elseif #newBranch > 0 then target = "HEAD"
+  elseif #newBranch > 0 or detach then target = "HEAD"
   else
     util.failIf(mode == "checkout", o.use)
     util.fail("you must specify a branch to switch to")
   end
-  -- `checkout -` and `switch -` are `@{-1}`.
-  if target == "-" then target = "@{-1}" end
   util.failIf(mode == "switch" and #newBranch == 0 and not revision.looksLikeRev(repo, target),
               "invalid reference: " .. target)
   if mode == "switch" and not detach and #newBranch == 0 then

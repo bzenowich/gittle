@@ -128,9 +128,11 @@ proc doSwitch(c: Ctx, target: string, newBranch: string, forceBranch: bool,
 
   # The reflog names both ends, which is what `@{-1}` and `checkout -` read
   # back later -- so it has to be written even when the branch does not move.
+  # A detached HEAD is the full object ID, which `checkout -` can switch back
+  # to whatever has been added since (`builtin/checkout.c:update_refs_for_switch`).
   let fromName = if repo.headRefName.startsWith(heads):
                    repo.headRefName[heads.len .. ^1]
-                 else: repo.uniqueAbbrev(head.oid, repo.autoAbbrev)
+                 else: $head.oid
   # Detaching records the argument **as typed** -- `v1`, `HEAD~1` -- because
   # that is what `HEAD@{1}` and the "detached at" description read back, and a
   # name the user recognises is the whole value of the entry.
@@ -344,6 +346,16 @@ proc run(c: Ctx, args: seq[string], mode: Mode): int =
     return c.doRestore(source, sourceGiven, specs, toWorktree = not staged,
                        toIndex = staged, stage = stage, overlay = false)
 
+  # `checkout -` and `switch -` are `@{-1}`, the branch you were on before,
+  # and `@{-<n>}` is replaced by the name it stands for before anything else
+  # looks at it (`builtin/checkout.c:parse_branchname_arg`).  With no such
+  # checkout in the reflog, `checkout -` stays a pathspec, as git leaves it.
+  if mode != mRestore and rest.len > 0:
+    let x = if rest[0] == "-": "@{-1}" else: rest[0]
+    let prior = repo.priorCheckout(x)
+    if prior.len > 0: rest[0] = prior
+    elif mode == mSwitch: rest[0] = x
+
   # `checkout` has to decide, per invocation, whether it was asked to switch
   # or to restore -- and the answer is "restore" as soon as any path is named.
   # `checkout <tree-ish> <pathspec>…` needs no `--` when the first argument
@@ -363,12 +375,10 @@ proc run(c: Ctx, args: seq[string], mode: Mode): int =
 
   failIf(rest.len > 1, o.use)
   var target = if rest.len > 0: rest[0]
-               elif newBranch.len > 0: "HEAD"
+               elif newBranch.len > 0 or detach: "HEAD"
                else:
                  failIf(mode == mCheckout, o.use)
                  fail("you must specify a branch to switch to")
-  # `checkout -` and `switch -` are `@{-1}`: the branch you were on before.
-  if target == "-": target = "@{-1}"
   failIf(mode == mSwitch and newBranch.len == 0 and not repo.looksLikeRev(target),
          "invalid reference: " & target)
   if mode == mSwitch and not detach and newBranch.len == 0:
