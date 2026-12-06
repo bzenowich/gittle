@@ -2,7 +2,7 @@
 ##
 ## `mergefile.nim` merges the *contents* of one path.  This decides, for every
 ## path in the three trees, whether a content merge is even the question --
-## and it is the engine behind `merge`, `cherry-pick`, `revert`, `rebase` and
+## and it is the engine behind `merge`, `cherry-pick`, `revert` and
 ## `stash apply`, all of which differ only in which three trees they hand it.
 ##
 ## ## The rule

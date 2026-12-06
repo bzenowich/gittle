@@ -1,8 +1,8 @@
 ## `.gitignore`: deciding whether an untracked path should be seen at all.
 ##
-## plan.md §4 specifies this engine; the interesting half is that it is *five*
-## commands' engine, not a flag on one.  `add`, `status`, `clean`, `ls-files`
-## and `check-ignore` all ask it the same question, and `status` on a real
+## plan.md §4 specifies this engine; the interesting half is that it is *three*
+## commands' engine, not a flag on one.  `add`, `status` and `ls-files` all
+## ask it the same question, and `status` on a real
 ## project is unusable without it -- an ordinary working tree would drown in
 ## build output.
 ##
@@ -15,7 +15,8 @@
 ## For one path, in this order, and the **first list with any matching pattern
 ## decides** (`dir.c:last_matching_pattern_from_lists`):
 ##
-## 1. patterns given on the command line (`clean -e`);
+## 1. patterns given on the command line (`clean -e`, which gittle does not
+##    have);
 ## 2. the `.gitignore` in the path's own directory, then its parent's, and so
 ##    on up to the working-tree root -- *deepest first*;
 ## 3. `$GIT_COMMON_DIR/info/exclude` -- the *common* directory, so linked
@@ -57,51 +58,33 @@
 ## Ignore rules apply only to **untracked** paths.  A tracked file stays
 ## tracked whatever any `.gitignore` says; that is the caller's business, and
 ## why `add` asks this engine about its second pass only.
-##
-## ## Two things only `clean` and `check-ignore` need
-##
-## `check-ignore -v` prints *which pattern decided* and where it came from, so
-## `decide` returns the pattern rather than a boolean and `isIgnored` is a
-## wrapper over it.  And `clean -x` means "there are no ignore files" rather
-## than "delete ignored files too" -- `newEmptyIgnore` is that: an engine with
-## the `-e` patterns and nothing behind them.
 
 import std/[os, strutils, tables]
 import glob, repository, util
 
 type
   Pattern = object
-    ## One line, split into the parts the matcher and the reporter each want.
+    ## One line, split into the parts the matcher wants.  (`check-ignore -v`
+    ## also wanted the line as written and where it was; that command was cut
+    ## in docs/minimize-3.md.)
     pat: string       ## `!`, a trailing `/` and an anchoring `/` already gone
-    raw: string       ## the line as written, which `check-ignore -v` prints
     negated: bool
     mustBeDir: bool
     noDir: bool       ## no `/` in it, so it matches a basename at any depth
-    lineNo: int       ## where it was written, for `check-ignore -v`
 
   PatternList = object
     base: string      ## root-relative directory, "" or ending in `/`
-    src: string       ## the file it was read from, as `check-ignore -v` names it
     patterns: seq[Pattern]
 
   Ignore* = ref object
     workTree: string
-    noFiles: bool                 ## `clean -x`: consult no pattern file at all
     fileLists: seq[PatternList]   ## excludesFile, then info/exclude
     dirLists: Table[string, PatternList]
 
-  Decision* = object
+  Decision = object
     ## What the first list with an opinion said.  `found` and `ignored` are
     ## different questions: "no pattern matched" is not "a `!` matched".
-    ##
-    ## The three fields after them are the pattern itself, which only
-    ## `check-ignore -v` wants -- but it wants the *deciding* one, and by the
-    ## time a `bool` has come back out of here that is no longer recoverable.
-    found*: bool
-    ignored*: bool
-    src*: string      ## the pattern file
-    lineNo*: int      ## 1-based, counting every line including blanks
-    text*: string     ## as written, `!` and trailing `/` included
+    found, ignored: bool
 
 # ---------------------------------------------------------------------------
 # Reading a pattern file
@@ -130,9 +113,7 @@ proc parsePattern(raw: string): Pattern =
   ## anchoring slash, and which of the two matching rules the line asks for.
   ##
   ## Everything the matcher does not want is stripped here rather than on
-  ## every comparison, and the line as written is kept beside the result
-  ## because `check-ignore -v` has to quote it back.
-  result.raw = raw
+  ## every comparison.
   var p = raw
   if p.len > 0 and p[0] == '!':
     result.negated = true
@@ -147,21 +128,16 @@ proc parsePattern(raw: string): Pattern =
   if p.len > 0 and p[0] == '/': p = p[1 .. ^1]
   result.pat = p
 
-proc readPatternList(path, base, src: string): PatternList =
-  ## Every pattern in one file, with the directory it is relative to and a
-  ## name for `check-ignore -v` to report.
+proc readPatternList(path, base: string): PatternList =
+  ## Every pattern in one file, with the directory it is relative to.
   result.base = base
-  result.src = src
-  var lineNo = 0
   for rawLine in readIfExists(path).split('\n'):
-    inc lineNo
     var line = rawLine
     if line.endsWith("\r"): line.setLen(line.len - 1)
     if line.len == 0 or line[0] == '#': continue
     line = trimTrailingSpaces(line)
     if line.len == 0: continue
     result.patterns.add parsePattern(line)
-    result.patterns[^1].lineNo = lineNo
 
 # ---------------------------------------------------------------------------
 # Matching
@@ -188,8 +164,7 @@ func lastMatchIn(pl: PatternList, path: string, isDir: bool): Decision =
         globMatch(p.pat, path[pl.base.len .. ^1], {gfPathname})
       else: false
     if hit:
-      return Decision(found: true, ignored: not p.negated, src: pl.src,
-                      lineNo: p.lineNo, text: p.raw)
+      return Decision(found: true, ignored: not p.negated)
 
 # ---------------------------------------------------------------------------
 # The stack
@@ -206,30 +181,15 @@ proc newIgnore*(repo: Repository): Ignore =
                    "git" / "ignore"
   elif excludesFile.startsWith("~/"):
     excludesFile = getEnv("HOME") / excludesFile[2 .. ^1]
-  # `check-ignore -v` prints the file a pattern came from, and git prints it
-  # the way a command run at the top of the working tree would spell it --
-  # `.git/info/exclude`, not the absolute path it opened.
-  let info = repo.commonDir / "info" / "exclude"
-  var infoName = info
-  if repo.workTree.len > 0 and infoName.startsWith(repo.workTree & "/"):
-    infoName = infoName[repo.workTree.len + 1 .. ^1]
   # Order matters: scanned in reverse, so `info/exclude` is consulted before
   # the user's global file, which is the precedence plan.md §4 specifies.
-  result.fileLists.add readPatternList(excludesFile, "", excludesFile)
-  result.fileLists.add readPatternList(info, "", infoName)
-
-proc newEmptyIgnore*(repo: Repository): Ignore =
-  ## An engine with no files behind it at all.  `clean -x` is the one caller:
-  ## it says "there are no ignore rules", so the standard files are not read
-  ## and only `-e` patterns remain.
-  Ignore(workTree: repo.workTree, noFiles: true)
+  result.fileLists.add readPatternList(excludesFile, "")
+  result.fileLists.add readPatternList(repo.commonDir / "info" / "exclude", "")
 
 proc listFor(ig: Ignore, dir: string): PatternList =
   ## The `.gitignore` sitting in `dir` (root-relative, "" or ending in `/`).
-  if ig.noFiles: return PatternList(base: dir)
   if not ig.dirLists.hasKey(dir):
-    ig.dirLists[dir] = readPatternList(ig.workTree / (dir & ".gitignore"), dir,
-                                       dir & ".gitignore")
+    ig.dirLists[dir] = readPatternList(ig.workTree / (dir & ".gitignore"), dir)
   ig.dirLists[dir]
 
 proc lastMatch(ig: Ignore, path: string, isDir: bool): Decision =
@@ -245,10 +205,8 @@ proc lastMatch(ig: Ignore, path: string, isDir: bool): Decision =
   ## override shallower ones" means.
   ##
   ## git has one list above all of these -- `clean -e <pattern>` /
-  ## `--exclude` -- and gittle has no caller for it: `clean` refuses `-e` by
-  ## name (docs/minimize.md §3.5, and `clean -x` means "there are no ignore
-  ## files" rather than "delete ignored files too").  It goes with the option
-  ## rather than waiting for a second caller that R7 says not to build for.
+  ## `--exclude` -- and gittle has no caller for it: `clean` itself was cut
+  ## (docs/minimize-3.md).
   if ig == nil: return
   var dir = path
   while true:
@@ -262,8 +220,8 @@ proc lastMatch(ig: Ignore, path: string, isDir: bool): Decision =
     result = ig.fileLists[i].lastMatchIn(path, isDir)
     if result.found: return
 
-proc decide*(ig: Ignore, path: string, isDir: bool): Decision =
-  ## Which pattern settles this path, taking its ancestors into account?
+proc isIgnored*(ig: Ignore, path: string, isDir: bool): bool =
+  ## Is the path ignored, taking its ancestors into account?
   ##
   ## Top down, because an excluded directory settles every path beneath it and
   ## no `!` in a deeper file can undo that -- git would never have descended
@@ -274,11 +232,6 @@ proc decide*(ig: Ignore, path: string, isDir: bool): Decision =
   while true:
     let slash = path.find('/', at)
     if slash < 0: break
-    let d = ig.lastMatch(path[0 ..< slash], true)
-    if d.ignored: return d
+    if ig.lastMatch(path[0 ..< slash], true).ignored: return true
     at = slash + 1
-  ig.lastMatch(path, isDir)
-
-proc isIgnored*(ig: Ignore, path: string, isDir: bool): bool =
-  ## Is the path ignored?  `decide` says by which pattern.
-  ig.decide(path, isDir).ignored
+  ig.lastMatch(path, isDir).ignored

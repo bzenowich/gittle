@@ -296,8 +296,8 @@ function M.objectInfo(r, o)
   return "bad", 0
 end
 
----Write an object unless it is already here, packed included -- or
----`write-tree` would litter loose copies of packed trees
+---Write an object unless it is already here, packed included -- or every
+---`commit` would litter loose copies of packed trees
 ---(`freshen_packed_object`).
 ---@param r Repository
 ---@param kind ObjectType

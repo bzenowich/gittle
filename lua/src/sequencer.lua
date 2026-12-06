@@ -284,17 +284,11 @@ end
 ---@param repo Repository
 ---@param msg0 string
 ---@param useEditor boolean
----@param signoff boolean
 ---@param tmpl? string
 ---@return string
-function M.finalMessage(repo, msg0, useEditor, signoff, tmpl)
-  local msg = msg0
-  if signoff then
-    msg = commitobj.appendSignoff(commitobj.cleanupMessage(msg, false),
-                                  require("ident").getIdent(repo.cfg, "COMMITTER"))
-  end
+function M.finalMessage(repo, msg0, useEditor, tmpl)
   local msgFile = pathm.join(repo.gitDir, "COMMIT_EDITMSG")
-  sys.writeFile(msgFile, msg .. (useEditor and (tmpl or "") or ""))
+  sys.writeFile(msgFile, msg0 .. (useEditor and (tmpl or "") or ""))
   if useEditor then require("hooks").launchEditor(repo.cfg, msgFile) end
   local result = commitobj.cleanupMessage(util.readWholeFile(msgFile), true)
   util.failIf(result == "", "Aborting commit due to empty commit message.")

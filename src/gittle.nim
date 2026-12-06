@@ -13,9 +13,7 @@
 
 import std/[os, posix, strutils]
 import cli, config, util
-import cmd/catfile
-import cmd/revparse, cmd/mergebase
-import cmd/lsfiles
+import cmd/catfile, cmd/revparse, cmd/mergebase, cmd/lsfiles
 import cmd/config as cmdconfig
 import cmd/init, cmd/add, cmd/log, cmd/commit, cmd/show
 import cmd/branch, cmd/tag, cmd/checkout, cmd/reset, cmd/reflog
@@ -27,8 +25,7 @@ import cmd/status as cmdstatus
 import cmd/clone, cmd/fetch
 import cmd/push as cmdpush, cmd/remote as cmdremote
 import cmd/pull as cmdpull
-import cmd/rm as cmdrm, cmd/mv as cmdmv
-import cmd/clean as cmdclean
+import cmd/rm as cmdrm
 
 const version = "gittle version 0.1.0"
 
@@ -39,13 +36,12 @@ proc usageText(): string
 type Command = tuple[name: string, run: proc (c: Ctx, args: seq[string]): int,
                      summary: string]
 
-const commands: array[34, Command] = [
+const commands: array[32, Command] = [
   ("add", cmdAdd, "stage content into the index"),
   ("branch", cmdBranch, "list, create, rename and delete branches"),
   ("cat-file", cmdCatFile, "inspect objects"),
   ("checkout", cmdCheckout, "switch branches, or restore files"),
   ("cherry-pick", cmdCherryPick, "replay existing commits onto this branch"),
-  ("clean", cmdclean.cmdClean, "delete untracked files"),
   ("clone", cmdClone, "copy a repository into a new directory"),
   ("commit", cmdCommit, "record the staged content as a new commit"),
   ("config", cmdconfig.cmdConfig, "read and write configuration"),
@@ -56,7 +52,6 @@ const commands: array[34, Command] = [
   ("ls-files", cmdLsFiles, "list index and working-tree files"),
   ("merge", cmdmerge.cmdMerge, "join another history into this one"),
   ("merge-base", cmdMergeBase, "find the common ancestor of two commits"),
-  ("mv", cmdmv.cmdMv, "move or rename a tracked path"),
   ("pull", cmdpull.cmdPull, "fetch from a remote and integrate"),
   ("push", cmdpush.cmdPush, "send refs and objects to a remote"),
   ("reflog", cmdReflog, "show where a ref has been"),

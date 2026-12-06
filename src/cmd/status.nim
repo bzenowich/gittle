@@ -14,7 +14,7 @@ const
   options = [
     opt("-s|--short", help = "the two-column short format"),
     opt("--long", help = "the descriptive format (the default)"),
-    opt("--porcelain", okOptValue, arg = "[=<version>]", help = "the stable machine format, v1 or v2"),
+    opt("--porcelain", okOptValue, arg = "[=<version>]", help = "the stable machine format, v1"),
     opt("-b|--branch", help = "include branch information"),
     opt("-z", help = "NUL-terminate records (implies --porcelain=v1)"),
     opt("-u|--untracked-files", okOptValue, arg = "[<mode>]", help = "no, normal (default) or all"),
@@ -39,10 +39,11 @@ proc cmdStatus*(c: Ctx, args: seq[string]): int =
       nulTerm = true
       if fmt == sfLong: fmt = sfPorcelainV1
     of "porcelain":
-      fmt = case (if v.len == 0: "1" else: v)
-        of "1", "v1": sfPorcelainV1
-        of "2", "v2": sfPorcelainV2
-        else: fail("unsupported porcelain version '" & v & "'")
+      # Version 2 was cut in the third minimisation pass (docs/minimize-3.md):
+      # no use in the recorded sessions, and v1 says the same things.
+      failIf(v notin ["", "1", "v1"], "--porcelain=" & v &
+             ": unsupported version; gittle prints v1 only (docs/minimize-3.md)")
+      fmt = sfPorcelainV1
     of "untracked-files":
       untracked = case v
         of "", "normal": umNormal

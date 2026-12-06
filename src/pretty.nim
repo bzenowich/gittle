@@ -3,8 +3,8 @@
 ##
 ## This is output formatting, which plan.md §2 identifies as a third of git and
 ## the reason its command layer is 97k lines.  It lives here rather than in
-## `cmd/log.nim` for exactly that reason: `log`, `show`, `commit`'s summary
-## line and (phase 6) `rev-list` all print commits, and the version that lives
+## `cmd/log.nim` for exactly that reason: `log`, `show` and `commit`'s summary
+## line all print commits, and the version that lives
 ## in a command file is the version the next command reimplements.
 ##
 ## ## Dates
@@ -201,8 +201,6 @@ type
     abbrev*: int           ## how many digits an abbreviation starts at
     abbrevCommit*: bool    ## abbreviate the object name in the header line
     decorate*: bool
-    showParents*: bool
-    nulTerminate*: bool     ## `-z`: records end with NUL, not newline
     now*: int64
 
 proc parsePretty*(spec: string, opts: var PrettyOpts) =
@@ -284,7 +282,7 @@ func indented(msg: string, tabWidth: int): string =
     first = false
     result.add "    " & (if tabWidth > 0: expandTabs(line, tabWidth) else: line) & "\n"
 
-proc headerName*(repo: Repository, o: Oid, opts: PrettyOpts): string =
+proc headerName(repo: Repository, o: Oid, opts: PrettyOpts): string =
   ## The object name in a `commit` or `oneline` line.
   ##
   ## `--abbrev=<n>` alone does **not** shorten it: that option sets the
@@ -399,20 +397,15 @@ proc formatOne*(repo: Repository, o: Oid, c: Commit, opts: PrettyOpts,
     # `log --pretty=format:%h > f` leaves a file with no newline at the end
     # and `tformat:` does not.  `entrySeparator` is the other half.
     if opts.kind == pkTFormat:
-      result.add (if opts.nulTerminate: '\0' else: '\n')
+      result.add '\n'
     return
   of pkOneline:
     result.add mark & repo.headerName(o, opts)
-    if opts.showParents:
-      for p in c.parents: result.add " " & repo.headerName(p, opts)
     result.add decText & " " & subject(c.message) & "\n"
     return
   else: discard
 
-  result.add "commit " & mark & repo.headerName(o, opts) & decText
-  if opts.showParents:
-    for p in c.parents: result.add " " & repo.headerName(p, opts)
-  result.add "\n"
+  result.add "commit " & mark & repo.headerName(o, opts) & decText & "\n"
   result.add header
   # `Merge:` marks a commit with more than one parent, and it is the only place
   # the built-in formats mention parents at all.  Not in `raw`, which already
@@ -461,15 +454,9 @@ func emptyFormat*(opts: PrettyOpts): bool =
   ## the stat alone.  A `format:` one still *separates* entries.
   opts.kind in {pkFormat, pkTFormat} and opts.format.len == 0
 
-func entrySeparator*(kind: PrettyKind, nulTerminate = false): string =
+func entrySeparator*(kind: PrettyKind): string =
   ## What goes *between* two rendered commits.  The formats that terminate
   ## each entry with a newline need nothing; the ones that do not are
   ## separated by a blank line, which is why `log` has one between commits and
   ## `log --oneline` does not.
-  ##
-  ## `-z` replaces it with a NUL, because it sets git's `line_termination`
-  ## for the whole of `log`, not only for the diff records
-  ## (`log-tree.c:show_log`).
-  if kind in {pkOneline, pkTFormat}: ""
-  elif nulTerminate: "\0"
-  else: "\n"
+  if kind in {pkOneline, pkTFormat}: "" else: "\n"

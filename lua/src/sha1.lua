@@ -1,7 +1,7 @@
 -- SHA-1, in LuaJIT.
 --
 -- R4: one hash.  The digest names every object, so it is on the hot path of
--- `hash-object`, `write-tree`, `index-pack` and every pack checksum.  It is
+-- `add`, `commit`, `index-pack` and every pack checksum.  It is
 -- written for the JIT: the block is read through an FFI `uint8_t *` (no
 -- per-byte `string.byte` calls), the message schedule lives in an `int32_t`
 -- array, and all arithmetic is `bit` ops on 32-bit values -- `bit.tobit`

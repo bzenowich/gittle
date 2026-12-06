@@ -7,7 +7,7 @@
 -- the module that implements the verb and the function in it; the module is
 -- `require`d only when its verb runs.  That is the Lua-centric half of the
 -- Nim's static import list: a cold start of `gittle status` loads the
--- dozen modules `status` needs and not the forty it does not.
+-- dozen modules `status` needs and not the rest.
 
 local util, path, str, sys = require "util", require "path", require "str", require "sys"
 local cli = require "cli"
@@ -23,7 +23,6 @@ local commands = {
   { "cat-file", "cmd.catfile", "cmdCatFile", "inspect objects" },
   { "checkout", "cmd.checkout", "cmdCheckout", "switch branches, or restore files" },
   { "cherry-pick", "cmd.cherrypick", "cmdCherryPick", "replay existing commits onto this branch" },
-  { "clean", "cmd.clean", "cmdClean", "delete untracked files" },
   { "clone", "cmd.clone", "cmdClone", "copy a repository into a new directory" },
   { "commit", "cmd.commit", "cmdCommit", "record the staged content as a new commit" },
   { "config", "cmd.config", "cmdConfig", "read and write configuration" },
@@ -34,7 +33,6 @@ local commands = {
   { "ls-files", "cmd.lsfiles", "cmdLsFiles", "list index and working-tree files" },
   { "merge", "cmd.merge", "cmdMerge", "join another history into this one" },
   { "merge-base", "cmd.mergebase", "cmdMergeBase", "find the common ancestor of two commits" },
-  { "mv", "cmd.mv", "cmdMv", "move or rename a tracked path" },
   { "pull", "cmd.pull", "cmdPull", "fetch from a remote and integrate" },
   { "push", "cmd.push", "cmdPush", "send refs and objects to a remote" },
   { "reflog", "cmd.reflog", "cmdReflog", "show where a ref has been" },

@@ -86,7 +86,7 @@ end
 ---@param parents Oid[]
 ---@return Oid
 local function commitMerge(repo, idx, parents, msg0, useEditor, reflogPrefix, reflogTail)
-  local msg = sequencer.finalMessage(repo, msg0, useEditor, false, editTemplate)
+  local msg = sequencer.finalMessage(repo, msg0, useEditor, editTemplate)
   local o = sequencer.commitOnHead(repo, idx, parents, ident.getIdent(repo.cfg, "AUTHOR"),
     msg, reflogPrefix .. ((reflogTail or "") ~= "" and reflogTail or commitobj.subject(msg)))
   sequencer.removeState(repo, unpack(mergeState))
@@ -222,7 +222,7 @@ function M.cmdMerge(c, argv)
   if ff == "only" then
     if require("config").getBool(repo.cfg, "advice.diverging", true) then
       io.stderr:write("hint: Diverging branches cannot be fast-forwarded: " ..
-        "use 'gittle merge --no-ff' or 'gittle rebase' " ..
+        "use 'gittle merge --no-ff' " ..
         "(advice.diverging false turns this off)\n")
     end
     fail("Not possible to fast-forward, aborting.")

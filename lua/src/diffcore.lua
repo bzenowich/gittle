@@ -10,24 +10,23 @@
 -- | `diff --cached [<commit>]` | a tree | the index |
 -- | `diff <commit>` | a tree | the working tree |
 -- | `diff <a> <b>` | a tree | a tree |
--- | `diff --no-index <p1> <p2>` | a file | a file |
 --
 -- Each side is a sorted list of `(path, mode, oid)` and the pairing is one
 -- merge join (R7).  The working tree has no IDs of its own: an entry whose
 -- `stat` still matches borrows the index's, any other is hashed when
--- needed.  `--raw` records the null ID for such a side, as git does: it
--- reports what the *index* knows.
+-- needed.
 --
 -- Not here: rename/copy detection (plan.md §4; the oracle passes
 -- `--no-renames`), combined diffs for merges (docs/03), and the display
--- options cut in docs/minimize-2.md §B4, which refuse by name.
+-- options cut in docs/minimize-2.md §B4 and minimize-3.md (`--raw`, `-z`,
+-- `--no-index`), which refuse by name.
 --
 -- Lua shapes: `DiffOpts.formats` is a set table (`{patch = true}`), a
 -- `DiffPair` is a table with the Nim fields (modes are numbers, IDs 20-byte
--- strings), and the "no repository" of `--no-index` is `repo == nil`.
+-- strings).
 
 local cli, color, diff, index = require "cli", require "color", require "diff", require "index"
-local objects, oid, path = require "objects", require "oid", require "path"
+local objects, oid = require "objects", require "oid"
 local pathspec, repository, str = require "pathspec", require "repository", require "str"
 local sys, trees, util = require "sys", require "trees", require "util"
 
@@ -36,14 +35,13 @@ local quotePath, quoteBody, needsQuote = util.quotePath, util.quoteBody, util.ne
 
 local M = {}
 
----@alias DiffFormat "patch"|"raw"|"stat"|"numstat"|"nameOnly"|"nameStatus"|"none"
+---@alias DiffFormat "patch"|"stat"|"numstat"|"nameOnly"|"nameStatus"|"none"
 
 ---@class DiffOpts
 ---@field formats table<DiffFormat, boolean>  several may be asked for at once
 ---@field ctxLen integer
 ---@field ws WsMode
 ---@field abbrev integer
----@field nulTerminate boolean   `-z`
 ---@field filter string          `--diff-filter=`, upper-cased
 ---@field pickaxe string         `-S`
 ---@field color boolean
@@ -54,28 +52,25 @@ local M = {}
 ---One path, before and after; a mode of 0 is "absent on that side".
 ---@class DiffPair
 ---@field path string
----@field oldPath string        only `--no-index` names the two sides apart ("" otherwise)
 ---@field oldMode integer
 ---@field newMode integer
 ---@field oldOid string
 ---@field newOid string
 ---@field oldValid boolean      is the recorded ID the real content hash?
 ---@field newValid boolean
----@field oldFromWork boolean   read that side from a file, not an object
----@field newFromWork boolean
+---@field newFromWork boolean    read the new side from a file, not an object
 ---@field unmerged boolean      the index holds stages here, not one entry
 
 ---A DiffPair with every field given a value; `t` overrides any of them.
 ---@param t? table
 ---@return DiffPair
-function M.newDiffPair(t)
-  local p = { path = "", oldPath = "", oldMode = 0, newMode = 0, oldOid = oid.null,
+local function newPair(t)
+  local p = { path = "", oldMode = 0, newMode = 0, oldOid = oid.null,
               newOid = oid.null, oldValid = false, newValid = false,
-              oldFromWork = false, newFromWork = false, unmerged = false }
+              newFromWork = false, unmerged = false }
   if t then for k, v in pairs(t) do p[k] = v end end
   return p
 end
-local newPair = M.newDiffPair
 
 local function copyPair(p)
   local q = {}
@@ -83,20 +78,17 @@ local function copyPair(p)
   return q
 end
 
----The path on the old side.
-local function oldName(p) return p.oldPath ~= "" and p.oldPath or p.path end
-
 ---The options with nothing given: three lines of context, exact whitespace,
 ---automatic abbreviation, no colour (`commit`'s diffstat is never coloured;
 ---`diff`, `log`, `show` set `color` themselves).
 ---@return DiffOpts
 function M.defaultDiffOpts()
-  return { formats = {}, ctxLen = 3, ws = "exact", abbrev = 0, nulTerminate = false,
+  return { formats = {}, ctxLen = 3, ws = "exact", abbrev = 0,
            filter = "", pickaxe = "", color = false, exitCode = false, quiet = false,
            statWidth = 0 }
 end
 
----The letter `--raw` and `--name-status` print: `U`, `A`, `D`, `T` (the
+---The letter `--name-status` prints: `U`, `A`, `D`, `T` (the
 ---`S_IFMT` bits differ -- a file became a symlink), else `M`.
 ---@param p DiffPair
 ---@return string
@@ -116,12 +108,10 @@ local status = M.status
 M.diffOptions = {
   cli.opt { "-p|-u|--patch", help = "the patch (the default)" },
   cli.opt { "-s|--no-patch", help = "no patch; cancels every format given before it" },
-  cli.opt { "--raw", help = "the raw format" },
   cli.opt { "--stat", "optValue", arg = "[=<width>]", help = "the diffstat" },
   cli.opt { "--numstat", help = "added and deleted line counts per file" },
   cli.opt { "--name-only", help = "changed paths" },
   cli.opt { "--name-status", help = "changed paths with their status letter" },
-  cli.opt { "-z", help = "NUL after each path" },
   cli.opt { "--exit-code", help = "exit 1 when there were differences" },
   cli.opt { "--quiet", help = "no output; implies --exit-code" },
   cli.opt { "-w|--ignore-all-space", help = "ignore whitespace entirely" },
@@ -139,7 +129,7 @@ M.diffOptions = {
             "refused", help = "docs/minimize-2.md §B4" },
   -- Never implemented.  `--no-renames` is here because gittle never detects
   -- renames: accepting it would imply the other setting exists.
-  cli.opt { "-M|--find-renames|-C|--find-copies|--find-copies-harder|-B|--break-rewrites|-D|--irreversible-delete|--diff-algorithm|--minimal|--patience|--histogram|--anchored|--indent-heuristic|--no-indent-heuristic|-c|--cc|--dd|--diff-merges|--remerge-diff|--combined-all-paths|--word-diff|--color-words|--word-diff-regex|--color-moved|--dirstat|-X|--cumulative|--compact-summary|--summary|--binary|--check|--ws-error-highlight|--ignore-blank-lines|-I|--ignore-matching-lines|--function-context|-W|--inter-hunk-context|--src-prefix|--dst-prefix|--default-prefix|--relative|--no-relative|--textconv|--no-textconv|--ext-diff|--no-ext-diff|--submodule|--ignore-submodules|-G|--pickaxe-regex|--pickaxe-all|--find-object|-O|--skip-to|--rotate-to|--output|--line-prefix|--ita-invisible-in-index|--no-renames|--rename-empty|-t|--patch-with-raw|--patch-with-stat|--no-stat",
+  cli.opt { "-M|--find-renames|-C|--find-copies|--find-copies-harder|-B|--break-rewrites|-D|--irreversible-delete|--diff-algorithm|--minimal|--patience|--histogram|--anchored|--indent-heuristic|--no-indent-heuristic|-c|--cc|--dd|--diff-merges|--remerge-diff|--combined-all-paths|--word-diff|--color-words|--word-diff-regex|--color-moved|--dirstat|-X|--cumulative|--compact-summary|--summary|--binary|--check|--ws-error-highlight|--ignore-blank-lines|-I|--ignore-matching-lines|--function-context|-W|--inter-hunk-context|--src-prefix|--dst-prefix|--default-prefix|--relative|--no-relative|--textconv|--no-textconv|--ext-diff|--no-ext-diff|--submodule|--ignore-submodules|-G|--pickaxe-regex|--pickaxe-all|--find-object|-O|--skip-to|--rotate-to|--output|--line-prefix|--ita-invisible-in-index|--no-renames|--rename-empty|-t|--patch-with-raw|--patch-with-stat|--no-stat|--raw|-z",
             "refused", help = "docs/03" },
 }
 
@@ -161,7 +151,6 @@ function M.applyDiffOpts(p, o)
   for k, v in p:occurrences() do
     if k == "patch" then o.formats.none = nil; o.formats.patch = true
     elseif k == "no-patch" then o.formats = { none = true }
-    elseif k == "raw" then o.formats.raw = true
     elseif k == "stat" then
       o.formats.stat = true
       -- `--stat=<width>[,<name-width>[,<count>]]`: only the width is in scope.
@@ -173,7 +162,6 @@ function M.applyDiffOpts(p, o)
     elseif k == "numstat" then o.formats.numstat = true
     elseif k == "name-only" then o.formats.nameOnly = true
     elseif k == "name-status" then o.formats.nameStatus = true
-    elseif k == "z" then o.nulTerminate = true
     elseif k == "exit-code" then o.exitCode = true
     elseif k == "quiet" then
       o.quiet, o.exitCode = true, true
@@ -296,9 +284,9 @@ local function join(old, new)
     local a = c <= 0 and old[i] or nil
     local b = c >= 0 and new[k] or nil
     result[#result + 1] = {
-      path = (a or b --[[@as FileEntry]]).path, oldPath = "",
+      path = (a or b --[[@as FileEntry]]).path,
       oldMode = a and a.mode or 0, oldOid = a and a.oid or oid.null,
-      oldValid = a and a.valid or false, oldFromWork = false,
+      oldValid = a and a.valid or false,
       newMode = b and b.mode or 0, newOid = b and b.oid or oid.null,
       newValid = b and b.valid or false, newFromWork = b and b.fromWork or false,
       unmerged = b and b.unmerged or false }
@@ -334,9 +322,9 @@ end
 
 -- Content -------------------------------------------------------------------------
 
----A working-tree file, or `--no-index`'s named one ("" when absent).
+---A working-tree file ("" when absent).
 local function fileText(repo, p)
-  local full = (path.isAbsolute(p) or repo == nil) and p or repository.workTreePath(repo, p)
+  local full = repository.workTreePath(repo, p)
   local st = index.statPath(full)
   if not st then return "" end
   return index.readWorkingFile(full, st)
@@ -345,7 +333,6 @@ end
 ---The old side's content: nothing, a file, or a blob.
 local function oldText(repo, p)
   if p.oldMode == 0 then return "" end
-  if p.oldFromWork then return fileText(repo, oldName(p)) end
   local _, data = repository.readObject(repo, p.oldOid)
   return data
 end
@@ -359,7 +346,7 @@ local function newText(repo, p)
 end
 
 ---Give a working-tree side its ID, in place.  `-p` needs it for the `index`
----line; `--raw` deliberately does not.
+---line.
 local function fillOid(repo, p)
   if p.newMode ~= 0 and not p.newValid then
     p.newOid = objects.hash("blob", newText(repo, p))
@@ -419,24 +406,16 @@ end
 -- Output ----------------------------------------------------------------------------
 
 ---`a/` and the path quoted as one string when either needs it
----(`quote.c:quote_two_c_style`); a leading `/` (only `--no-index` with an
----absolute path) is dropped first, as `diff.c:builtin_diff` does.
+---(`quote.c:quote_two_c_style`).
 local function quoteTwo(prefix, p)
-  if p:sub(1, 1) == "/" then p = p:sub(2) end
   if needsQuote(prefix) or needsQuote(p) then
     return '"' .. quoteBody(prefix) .. quoteBody(p) .. '"'
   end
   return prefix .. p
 end
 
----An abbreviated ID for the `index` line and `--raw`.  Outside a repository
----git truncates to seven digits and hopes (`diff.c:diff_abbrev_oid`).
+---An abbreviated ID for the `index` line.
 local function abbrevOf(repo, o, id, valid)
-  if repo == nil then
-    local n = o.abbrev > 0 and o.abbrev or repository.fallbackAbbrev
-    if valid and not oid.isNull(id) then return oid.hex(id):sub(1, n) end
-    return rep("0", n)
-  end
   local n = o.abbrev > 0 and o.abbrev or repository.autoAbbrev(repo)
   if not valid or oid.isNull(id) then
     return rep("0", math.min(math.max(n, repository.minAbbrev), oid.hexLen))
@@ -468,7 +447,7 @@ local function writePatch(repo, p0, o, out)
     if o.color then add(color.cBold .. s .. color.cReset .. "\n") else add(s .. "\n") end
   end
 
-  meta("diff --git " .. quoteTwo("a/", oldName(p)) .. " " .. quoteTwo("b/", p.path))
+  meta("diff --git " .. quoteTwo("a/", p.path) .. " " .. quoteTwo("b/", p.path))
   if p.oldMode ~= 0 and p.newMode ~= 0 and p.oldMode ~= p.newMode then
     meta("old mode " .. fm(p.oldMode))
     meta("new mode " .. fm(p.newMode))
@@ -489,7 +468,7 @@ local function writePatch(repo, p0, o, out)
   meta(idx)
 
   if objects.isBinary(a) or objects.isBinary(b) then
-    local an = p.oldMode == 0 and "/dev/null" or quoteTwo("a/", oldName(p))
+    local an = p.oldMode == 0 and "/dev/null" or quoteTwo("a/", p.path)
     local bn = p.newMode == 0 and "/dev/null" or quoteTwo("b/", p.path)
     add("Binary files " .. an .. " and " .. bn .. " differ\n")
     return
@@ -498,7 +477,7 @@ local function writePatch(repo, p0, o, out)
   local d = diff.diffText(a, b, o.ctxLen, o.ws)
   if #d.hunks == 0 then return end      -- an empty creation: header only
 
-  meta("--- " .. (p.oldMode == 0 and "/dev/null" or quoteTwo("a/", oldName(p))))
+  meta("--- " .. (p.oldMode == 0 and "/dev/null" or quoteTwo("a/", p.path)))
   meta("+++ " .. (p.newMode == 0 and "/dev/null" or quoteTwo("b/", p.path)))
 
   local cReset, cRed, cGreen = color.cReset, color.cRed, color.cGreen
@@ -538,10 +517,9 @@ local function splitTypeChange(pairs0)
     if status(p) ~= "T" then
       result[#result + 1] = p
     else
-      result[#result + 1] = newPair { path = p.path, oldPath = p.oldPath,
-        oldMode = p.oldMode, oldOid = p.oldOid, oldValid = p.oldValid,
-        oldFromWork = p.oldFromWork }
-      result[#result + 1] = newPair { path = p.path, oldPath = p.oldPath,
+      result[#result + 1] = newPair { path = p.path,
+        oldMode = p.oldMode, oldOid = p.oldOid, oldValid = p.oldValid }
+      result[#result + 1] = newPair { path = p.path,
         newMode = p.newMode, newOid = p.newOid, newValid = p.newValid,
         newFromWork = p.newFromWork }
     end
@@ -630,18 +608,14 @@ local function writeStat(repo, pairs0, o, out)
   out[#out + 1] = summaryLine(#rows, totalAdd, totalDel)
 end
 
----`:<oldmode> <newmode> <oldsha> <newsha> <status><TAB><path>`.
-local function writeRaw(repo, p, o, out)
-  out[#out + 1] = ":" .. fm(p.oldMode) .. " " .. fm(p.newMode) .. " " ..
-    abbrevOf(repo, o, p.oldOid, p.oldValid and p.oldMode ~= 0) .. " " ..
-    abbrevOf(repo, o, p.newOid, p.newValid and p.newMode ~= 0) .. " " .. status(p) ..
-    (o.nulTerminate and "\0" or "\t") .. util.pathField(p.path, o.nulTerminate)
-end
+---How a path ends a record: quoted, then a newline.  (`-z`, which wrote it
+---verbatim with a NUL, was cut in docs/minimize-3.md.)
+local function pathField(p) return quotePath(p) .. "\n" end
 
 ---`--numstat`: added, deleted, path; `-` for binary, `0 0` for unmerged.
 local function writeNumstat(repo, p, o, out)
   if p.unmerged then
-    out[#out + 1] = "0\t0\t" .. util.pathField(p.path, o.nulTerminate)
+    out[#out + 1] = "0\t0\t" .. pathField(p.path)
     return
   end
   local a, b = oldText(repo, p), newText(repo, p)
@@ -651,13 +625,13 @@ local function writeNumstat(repo, p, o, out)
     local added, deleted = diff.diffCounts(a, b, o.ws)
     out[#out + 1] = added .. "\t" .. deleted .. "\t"
   end
-  out[#out + 1] = util.pathField(p.path, o.nulTerminate)
+  out[#out + 1] = pathField(p.path)
 end
 
 ---`--name-only` and `--name-status`.
 local function writeNames(p, o, withStatus, out)
-  if withStatus then out[#out + 1] = status(p) .. (o.nulTerminate and "\0" or "\t") end
-  out[#out + 1] = util.pathField(p.path, o.nulTerminate)
+  if withStatus then out[#out + 1] = status(p) .. "\t" end
+  out[#out + 1] = pathField(p.path)
 end
 
 ---The `--stat` summary line alone, as `commit` prints it.
@@ -704,7 +678,6 @@ function M.renderDiff(repo, pairs0, o)
     for _, p in ipairs(ps) do writeNames(p, o, false, out) end
     return concat(out), changed
   end
-  if f.raw then for _, p in ipairs(ps) do writeRaw(repo, p, o, out) end end
   if f.numstat then for _, p in ipairs(ps) do writeNumstat(repo, p, o, out) end end
   if f.stat then writeStat(repo, ps, o, out) end
   if f.patch then

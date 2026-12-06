@@ -45,7 +45,7 @@ M.null = rep("\0", 20)
 function M.isNull(o) return o == M.null end
 
 -- Hex goes through a reused 40-byte FFI buffer: every loose-object path
--- and every line of `rev-list` output needs one, and this is 11x a `gsub`.
+-- and every line of `log` output needs one, and this is 11x a `gsub`.
 local hexOf = {}
 for i = 0, 255 do hexOf[char(i)] = format("%02x", i) end
 local hexBuf = ffi.new("char[40]")

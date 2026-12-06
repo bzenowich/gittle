@@ -2,7 +2,7 @@
 --
 -- `mergefile` merges the *contents* of one path; this decides, for every
 -- path in the three trees, whether a content merge is even the question.
--- It is the engine behind `merge`, `cherry-pick`, `revert`, `rebase` and
+-- It is the engine behind `merge`, `cherry-pick`, `revert` and
 -- `stash apply`, which differ only in which three trees they hand it.
 --
 -- With *base*, *ours*, *theirs* each a Version (mode 0 = absent):

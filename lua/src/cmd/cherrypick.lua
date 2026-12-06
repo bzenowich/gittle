@@ -18,9 +18,9 @@
 -- (`sequencer/head`) and `--continue` has to know what is left
 -- (`sequencer/todo`).
 --
--- In scope: `<commit>...` and ranges, `--no-edit`, `-x`, `-n`, `-s`, and
--- `--continue`/`--skip`/`--quit`/`--abort`.  `-e` and `--no-signoff` are
--- refused (docs/minimize-2.md B4); `-m`, `--ff`, `--allow-empty`, strategies
+-- In scope: `<commit>...` and ranges, `--no-edit`, `-x`, `-n`, and
+-- `--continue`/`--skip`/`--quit`/`--abort`.  `-e` is refused
+-- (docs/minimize-2.md B4) and `-s`/`--signoff` (docs/minimize-3.md); `-m`, `--ff`, `--allow-empty`, strategies
 -- and rerere are cut (docs/06).
 
 local cli, color, commitobj = require "cli", require "color", require "commitobj"
@@ -88,9 +88,9 @@ end
 ---@param repo Repository
 ---@param idx Index
 ---@param author Ident
-local function doCommit(repo, idx, msg0, author, useEditor, signoff, reflog, showDate)
+local function doCommit(repo, idx, msg0, author, useEditor, reflog, showDate)
   if showDate == nil then showDate = true end
-  local msg = sequencer.finalMessage(repo, msg0, useEditor, signoff)
+  local msg = sequencer.finalMessage(repo, msg0, useEditor)
   sequencer.summarizeCommit(repo,
     sequencer.commitOnHead(repo, idx, { sequencer.headOid(repo) }, author, msg, reflog .. subject(msg)),
     false, showDate)
@@ -128,7 +128,7 @@ end
 ---@param todo Oid[]
 ---@param k PickKind
 ---@return integer
-local function replay(c, todo, k, recordOrigin, noCommit, signoff, useEditor, sequence)
+local function replay(c, todo, k, recordOrigin, noCommit, useEditor, sequence)
   local repo = cli.repo(c)
   local idx = index.readIndex(repository.indexPath(repo))
   local seq0 = sequence or #todo > 1
@@ -179,22 +179,23 @@ local function replay(c, todo, k, recordOrigin, noCommit, signoff, useEditor, se
     end
 
     local author = k == "cherry" and cm.author or ident.getIdent(repo.cfg, "AUTHOR")
-    local rc = doCommit(repo, idx, msg, author, useEditor, signoff, verb(k) .. ": ")
+    local rc = doCommit(repo, idx, msg, author, useEditor, verb(k) .. ": ")
     if rc ~= 0 then return rc end
   end
   if seq0 then sequencer.removeState(repo, sequencerDir) end
   return 0
 end
 
-local synopsis = "[--no-edit] [-x] [-n] [-s] <commit>…\n--continue | --skip | --quit | --abort"
+local synopsis = "[--no-edit] [-x] [-n] <commit>…\n--continue | --skip | --quit | --abort"
 local options = {
   cli.opt { "-x", help = "append `(cherry picked from commit …)` to the message" },
   cli.opt { "-n|--no-commit", help = "apply to the index and tree, do not commit" },
-  cli.opt { "-s|--signoff", help = "add a Signed-off-by trailer" },
   cli.opt { "--no-edit", help = "never open the editor" },
   cli.opt { "-e|--edit", "refused",
             help = "revert opens the editor and cherry-pick never does; --no-edit is the only override" },
-  cli.opt { "--no-signoff", "refused", help = "no Signed-off-by is added unless -s says so" },
+  -- Signoff was cut in docs/minimize-3.md: no use in the recorded sessions,
+  -- and the trailer can be written into the message by hand.
+  cli.opt { "-s|--signoff|--no-signoff", "refused", help = "docs/minimize-3.md" },
   cli.opt { "--continue", help = "go on after resolving conflicts" },
   cli.opt { "--skip", help = "drop the current commit and go on" },
   cli.opt { "--quit", help = "forget the operation, keeping the tree as it is" },
@@ -212,7 +213,7 @@ local options = {
 ---@return integer
 local function run(c, argv, k)
   local o = cli.parse(options, argv, verb(k), synopsis)
-  local signoff, recordOrigin = o:has("signoff"), o:has("x")
+  local recordOrigin = o:has("x")
   local noCommit, noEdit = o:has("no-commit"), o:has("no-edit")
   local cont, skip, quit0, abort = o:has("continue"), o:has("skip"), o:has("quit"), o:has("abort")
   local specs = o.args
@@ -258,7 +259,7 @@ local function run(c, argv, k)
       -- the reflog (CHERRY_PICK_HEAD makes it recognisable), a revert is not.
       local rc = doCommit(repo, idx,
         commitobj.cleanupMessage(sequencer.readState(repo, "MERGE_MSG"), true),
-        author, false, false,
+        author, false,
         k == "cherry" and "commit (cherry-pick): " or "commit: ", k == "cherry")
       if rc ~= 0 then return rc end
     end
@@ -275,7 +276,7 @@ local function run(c, argv, k)
       sequencer.removeState(repo, sequencerDir)
       return 0
     end
-    return replay(c, rest, k, false, false, false, false, true)
+    return replay(c, rest, k, false, false, false, true)
   end
 
   sequencer.refuseIfInProgress(repo, idx, verb(k))
@@ -283,7 +284,7 @@ local function run(c, argv, k)
   -- An editor by default for `revert` only, and only on a terminal
   -- (`builtin/revert.c` asks `isatty`).
   local useEditor = k == "revert" and not noEdit and color.isTty() and sys.isatty(0)
-  return replay(c, collect(repo, specs), k, recordOrigin, noCommit, signoff, useEditor, false)
+  return replay(c, collect(repo, specs), k, recordOrigin, noCommit, useEditor, false)
 end
 
 ---Entry point for `cherry-pick`.

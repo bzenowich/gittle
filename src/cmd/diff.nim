@@ -11,7 +11,6 @@
 ## | `--cached <commit>` | that commit's tree | the index |
 ## | `<commit>` | that commit's tree | the working tree |
 ## | `<commit> <commit>` | the first tree | the second |
-## | `--no-index <a> <b>` | a file | a file |
 ##
 ## A leading argument that names an object is a revision and anything after it
 ## is a path, exactly as in `log`; `--` settles it.
@@ -21,22 +20,12 @@ import ../cli, ../color, ../diffcore, ../index, ../pathspec, ../repository,
        ../revision, ../revwalk, ../util
 
 
-proc noIndexPair(a, b: string): DiffPair =
-  ## Two plain files.  Both sides read from the filesystem, and the two names
-  ## are kept apart because `diff --no-index x y` says `diff --git a/x b/y`.
-  let (aOk, aSt) = statPath(a)
-  let (bOk, bSt) = statPath(b)
-  failIf(not aOk, "cannot read '" & a & "'")
-  failIf(not bOk, "cannot read '" & b & "'")
-  DiffPair(oldPath: a, path: b,
-           oldMode: modeForFile(aSt), newMode: modeForFile(bSt),
-           oldFromWork: true, newFromWork: true)
-
 const
-  synopsis = "[<options>] [<commit>] [<commit>] [--] [<path>…]\n--no-index [<options>] <path> <path>"
+  synopsis = "[<options>] [<commit>] [<commit>] [--] [<path>…]"
   options = [
     opt("--cached|--staged", help = "the index against a commit (HEAD by default)"),
-    opt("--no-index", help = "two files, outside any repository"),
+    # Two files outside the index are `diff -u a b`; cut in docs/minimize-3.md.
+    opt("--no-index", okRefused, help = "docs/minimize-3.md"),
   ]
 
 proc cmdDiff*(c: Ctx, args: seq[string]): int =
@@ -48,21 +37,12 @@ proc cmdDiff*(c: Ctx, args: seq[string]): int =
   o.color = isTty()   # git's `color.ui=auto`; `--color`/`--no-color` below can override
   applyDiffOpts(p, o)
   let cached = p.has "cached"
-  let noIndex = p.has "no-index"
   let seenDashDash = p.dashDash
   # Before `--` a word is a revision; after it, a path.
   var revs = if p.dashDashAt >= 0: p.args[0 ..< p.dashDashAt] else: p.args
   var specs = if p.dashDashAt >= 0: p.args[p.dashDashAt .. ^1] else: @[]
   if o.formats.card == 0: o.formats = {dfPatch}
   checkDiffOpts(o)
-
-  if noIndex:
-    failIf(revs.len != 2, "--no-index needs exactly two paths")
-    let r = renderDiff(nil, @[noIndexPair(revs[0], revs[1])], o)
-    stdout.write r.text
-    # `--no-index` always reports a difference through its exit status; it is
-    # `diff(1)`, not `git diff`, and that is what a script expects of it.
-    return if r.changed: 1 else: 0
 
   let repo = c.repo
 

@@ -11,11 +11,11 @@
 -- two sides of each conflict against each other and keeps only what differs
 -- (`xdl_refine_conflicts`); **simplify** swallows a gap of three lines or
 -- fewer between two conflicts back into one (`xdl_simplify_non_conflicts`).
--- `merge-file` runs at `XDL_MERGE_ZEALOUS_ALNUM`, where a gap with no letter
+-- git's `merge-file` runs at `XDL_MERGE_ZEALOUS_ALNUM`, where a gap with no letter
 -- or digit is swallowed whatever its length.
 --
 -- The diffs are gittle's `--minimal` engine, where git's merge uses the
--- default algorithm; the oracle passes `--diff-algorithm=minimal` for that.
+-- default algorithm; the oracle passes `-Xdiff-algorithm=minimal` for that.
 -- Cut: `--diff3`/`--zdiff3`, `--ours`/`--theirs`/`--union`, whitespace flags.
 --
 -- Indexing: region and edit line numbers are 0-based, as in the Nim and in

@@ -127,7 +127,6 @@ proc cmdLog*(c: Ctx, args: seq[string]): int =
     elif w.applyWalkOpt(ri, k, v): discard
     else:
       case k
-      of "parents": opts.showParents = true
       of "oneline": (opts.kind = pkOneline; opts.abbrevCommit = true)
       of "no-decorate": decorateMode = "no"
       of "decorate": decorateMode = if v.len == 0: "short" else: v
@@ -161,15 +160,12 @@ proc cmdLog*(c: Ctx, args: seq[string]): int =
   w.finishRevInput(ri)
   let ps = w.paths
 
-  # `--no-walk` shows the named commits and stops; it is how `rev-list` is used
-  # to format a list of commits somebody already has.
   # `log` shows no diff unless one was asked for, which is the one place it
   # differs from `show`.  Tracked separately from `-s`, because `-s --stat`
   # *is* a request for a diff -- and `-s` alone is not: it prints nothing,
   # not even the blank line that would introduce a diff.
   let wantDiff = dopts.formats.card > 0 and dopts.formats != {dfNone}
   checkDiffOpts(dopts)
-  opts.nulTerminate = dopts.nulTerminate
 
   # `-S` and `--diff-filter` limit the *commits*, not only the pairs under
   # them: a commit none of whose pairs survive is not shown at all
@@ -241,7 +237,7 @@ proc cmdLog*(c: Ctx, args: seq[string]): int =
     for k in 0 ..< entries.len div 2:
       swap(entries[k], entries[entries.high - k])
 
-  let sep = entrySeparator(opts.kind, dopts.nulTerminate)
+  let sep = entrySeparator(opts.kind)
   for k, e in entries:
     if k > 0: stdout.write sep
     stdout.write e

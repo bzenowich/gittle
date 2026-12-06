@@ -3,8 +3,8 @@
 -- git's default order -- and gittle's -- is **commit-date order**: a priority
 -- queue keyed by committer timestamp, newest first, seeded with the starting
 -- commits, popping each commit's parents in as it goes.  `--topo-order` and
--- `--date-order` are Kahn's algorithm over the whole selection, with a stack
--- or the date heap as the queue (`commit.c:sort_in_topological_order`).
+-- `--date-order` were cut in the third minimisation pass (docs/minimize-3.md),
+-- so the only order is the streaming one.
 --
 -- **Exclusion is not filtering**: `^B` paints B and its whole ancestry
 -- uninteresting as it is met, and the walk stops when nothing interesting is
@@ -116,14 +116,12 @@ end
 -- The walk's state
 -- ---------------------------------------------------------------------------
 
----@alias RevOrder "default"|"topo"|"date"
-
 ---@class RevEntry
 ---@field oid Oid
 ---@field commit Commit?   nil until the walk yields it to a caller
 ---@field left boolean     for `--left-right`
 ---@field show boolean     survived simplification and the commit filters
----@field parents Oid[]    pruned by simplification, rewritten by `--parents`
+---@field parents Oid[]    pruned by simplification
 
 ---@class RevWalk
 ---@field repo table
@@ -134,15 +132,9 @@ end
 ---@field mDate table<Oid, number>
 ---@field simplified table<Oid, table>   {show = bool, follow = Oid[]}
 ---@field counter integer
----@field starts Oid[]
 ---@field firstParent boolean
 ---@field paths table          Pathspec
 ---@field limiting boolean
----@field order RevOrder
----@field limited boolean    something was excluded, so this is `limit_list`
----@field noWalk boolean
----@field noWalkSorted boolean
----@field rewriteParents boolean
 ---@field minParents integer
 ---@field maxParents integer   -1 = no limit
 ---@field maxAge number        `--since`; -1 = none
@@ -154,12 +146,9 @@ end
 function M.newRevWalk(repo)
   return {
     repo = repo, queue = newHeap(), flags = {}, mTree = {}, mParents = {},
-    mDate = {}, simplified = {}, counter = 0, starts = {},
+    mDate = {}, simplified = {}, counter = 0,
     firstParent = false, paths = pathspec().parsePathspec({}, ""),
-    limiting = false, order = "default", limited = false, noWalk = false,
-    noWalkSorted = false,
-    rewriteParents = false, minParents = 0, maxParents = -1, maxAge = -1,
-    minAge = -1,
+    limiting = false, minParents = 0, maxParents = -1, maxAge = -1, minAge = -1,
   }
 end
 
@@ -247,22 +236,15 @@ function M.markUninteresting(w, o)
   end
 end
 
----A starting point named on the command line.  `--no-walk` shows exactly
----these, in this order.
+---A starting point named on the command line, as opposed to a parent found
+---during the walk.
 ---@param w RevWalk
 ---@param o Oid
 ---@param uninteresting? boolean
 ---@param left? boolean
 function M.start(w, o, uninteresting, left)
-  if not uninteresting and not util.contains(w.starts, o) then w.starts[#w.starts + 1] = o end
   M.push(w, o, uninteresting, left)
-  if uninteresting then
-    M.markUninteresting(w, o)
-    -- An exclusion makes git's walk *limited*
-    -- (`revision.c:handle_revision_arg_1`), which changes how `--parents`
-    -- rewrites: see rewriteOne.
-    w.limited = true
-  end
+  if uninteresting then M.markUninteresting(w, o) end
 end
 
 -- ---------------------------------------------------------------------------
@@ -436,7 +418,7 @@ end
 
 ---Queue an interesting commit's simplified parents, once
 ---(`revision.c:process_parents`; the ADDED flag makes it idempotent).  The
----walk calls it on each commit it pops, rewriteOne ahead of the walk.
+---walk calls it on each commit it pops.
 ---`--first-parent` stops the traversal, not the commit's parent list.
 local function processParents(w, o)
   local f = w.flags[o] or 0
@@ -448,61 +430,6 @@ local function processParents(w, o)
     if w.firstParent and k > 1 then break end
     M.push(w, p, false, left)
   end
-end
-
----The nearest shown ancestor along a simplified chain
----(`revision.c:rewrite_one_1`), and whether there is one: a chain ending at
----a root that never had the paths is no parent (`rewrite_one_noparents`).
----`process` is git's streaming walk (no exclusion, default order), which
----runs process_parents along the chain into a side queue and merges it into
----the main one (`rewrite_one`) -- visibly reordering same-date siblings.
----@return Oid, boolean keep
-local function rewriteOne(w, start, process)
-  local main = w.queue
-  if process then w.queue = newHeap() end
-  local r, keep = start, true
-  while true do
-    if process then processParents(w, r) end
-    if band(w.flags[r] or 0, fUninteresting) ~= 0 then break end
-    local show, follow = simplify(w, r)
-    if show then break end
-    if #follow == 0 then keep = false; break end
-    r = follow[1]
-  end
-  if process then
-    -- `merge_queue_into_prio_queue`: out in date order, in with new numbers.
-    local side = w.queue
-    w.queue = main
-    while side.n > 0 do
-      local o, date = heapPop(side)
-      w.counter = w.counter + 1
-      heapPush(main, date, w.counter, o)
-    end
-  end
-  return r, keep
-end
-
----Every parent through rewriteOne, duplicates dropped
----(`revision.c:rewrite_parents`).  Under `--first-parent` a later parent the
----walk never reached stays as it is: git never parsed it, so it cannot be
----TREESAME and `rewrite_one_1` stops at once.
----@return Oid[]
-local function rewriteList(w, parents, process)
-  local out = {}
-  for k, p in ipairs(parents) do
-    local r, keep = p, true
-    if not (w.firstParent and k > 1 and band(w.flags[p] or 0, fSeen) == 0) then
-      r, keep = rewriteOne(w, p, process)
-    end
-    if keep and not util.contains(out, r) then out[#out + 1] = r end
-  end
-  return out
-end
-
----Is this git's streaming walk with `--parents` under a pathspec, the one
----case that rewrites while walking (`revision.c:get_revision_1`)?
-local function streamRewrite(w)
-  return w.rewriteParents and w.limiting and w.order == "default" and not w.limited
 end
 
 ---Is nothing left in the queue that could still be shown?
@@ -555,9 +482,9 @@ local function rawWalk(w)
         if show then lastDate = date end
         -- `--until` is a filter, not a boundary.
         if w.minAge ~= -1 and date > w.minAge then show = false end
-        -- git's streaming walk rewrites a shown commit as it pops it; the
-        -- others rewrite at output, after any sort.
-        if show and streamRewrite(w) then follow = rewriteList(w, follow, true) end
+        -- The parents yielded are the *pruned* ones: what `%P` and `Merge:`
+        -- print under a pathspec.  Rewriting them to the nearest shown
+        -- ancestor is `--parents`, cut in docs/minimize-3.md.
         return { oid = o, left = left, show = show, parents = follow }
       end
     end
@@ -565,106 +492,19 @@ local function rawWalk(w)
   end
 end
 
----Kahn's algorithm over the selected commits
----(`commit.c:sort_in_topological_order`): a stack for "topo", the date heap
----for "date".
----@param w RevWalk
----@param list RevEntry[]
----@return RevEntry[]
-local function topoSort(w, list)
-  local index, degree = {}, {}
-  for i, e in ipairs(list) do index[e.oid] = i; degree[e.oid] = 1 end
-  for _, e in ipairs(list) do
-    for _, p in ipairs(e.parents) do
-      local d = degree[p]
-      if d and d > 0 then degree[p] = d + 1 end
-    end
-  end
-  local topo = w.order == "topo"
-  local stack, heap, counter = {}, newHeap(), 0
-  local function put(o)
-    if topo then stack[#stack + 1] = o
-    else
-      counter = counter + 1
-      local _, _, date = meta(w, o)
-      heapPush(heap, date, counter, o)
-    end
-  end
-  for _, e in ipairs(list) do
-    if degree[e.oid] == 1 then put(e.oid) end
-  end
-  -- The tips come out in traversal order: git reverses the stack once.
-  if topo then
-    local n = #stack
-    for i = 1, math.floor(n / 2) do stack[i], stack[n + 1 - i] = stack[n + 1 - i], stack[i] end
-  end
-  local out = {}
-  while #stack > 0 or heap.n > 0 do
-    local o
-    if topo then o = stack[#stack]; stack[#stack] = nil
-    else o = heapPop(heap) end
-    for _, p in ipairs(list[index[o]].parents) do
-      local d = degree[p]
-      if d and d ~= 0 then
-        degree[p] = d - 1
-        if d - 1 == 1 then put(p) end
-      end
-    end
-    degree[o] = 0
-    out[#out + 1] = list[index[o]]
-  end
-  return out
-end
-
----`--parents` under a pathspec, at output, for every walk but the streaming
----one (which rawWalk has already rewritten).
-local function rewrite(w, e)
-  if w.rewriteParents and w.limiting and not streamRewrite(w) then
-    e.parents = rewriteList(w, e.parents, false)
-  end
-end
-
----The commits, in the order asked for: `for e in revwalk.walk(w) do`.
----Each RevEntry has `commit` filled in.  The default order streams; the
----others read the whole selection (as oids and parents, not commits) first.
+---The commits, in date order: `for e in revwalk.walk(w) do`.  Each RevEntry
+---has `commit` filled in.  It streams: nothing is held, so `log -1` on a
+---repository with a hundred thousand commits reads one.
 ---@param w RevWalk
 ---@return fun(): RevEntry?
 function M.walk(w)
-  local repo = w.repo
-  if w.noWalk then
-    local only = {}
-    for i, o in ipairs(w.starts) do only[i] = o end
-    if w.noWalkSorted then
-      local date = {}
-      for _, o in ipairs(only) do date[o] = M.readCommit(repo, o).committer.when0 end
-      util.sortStable(only, function(a, b) return date[a] > date[b] end)
-    end
-    local i = 0
-    return function()
-      i = i + 1
-      local o = only[i]
-      if not o then return nil end
-      local c = M.readCommit(repo, o)
-      return { oid = o, commit = c, parents = c.parents, show = true,
-               left = band(w.flags[o] or 0, fLeft) ~= 0 }
-    end
-  end
-  local source
-  if w.order == "default" then
-    source = rawWalk(w)
-  else
-    local all = {}
-    for e in rawWalk(w) do all[#all + 1] = e end
-    local sorted, i = topoSort(w, all), 0
-    source = function() i = i + 1; return sorted[i] end
-  end
+  local repo, source = w.repo, rawWalk(w)
   return function()
     while true do
       local e = source()
       if not e then return nil end
       if e.show then
         e.commit = M.readCommit(repo, e.oid)
-        rewrite(w, e)
         return e
       end
     end

@@ -4,7 +4,7 @@
 ## `never`, `auto` -- and `auto` asks the same question `--decorate=auto`
 ## already asks: is stdout a terminal, or a pipe that would have to strip
 ## codes it never wanted.  Before this module the check was three separate
-## copies, one apiece in `diffcore`, `grep` and (planned but never built)
+## copies, one apiece in `diffcore`, `grep` (cut since, docs/minimize-3.md) and (planned but never built)
 ## `pretty` (docs/minimize.md §4.4); one lives here now, and colour is never
 ## on without one of the three being asked for -- there is no `color.ui`-style
 ## default, because gittle has no colour configuration to drive one.

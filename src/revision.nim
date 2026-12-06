@@ -15,10 +15,10 @@
 ##    a tag), and `<tree-ish>:<path>` / `:<n>:<path>` naming a blob or subtree.
 ## 3. **A revision *argument*.** A `<rev>`, or one of the range spellings that
 ##    stand for several: `^A` excludes, `A..B` is `^A B`, `A...B` is both tips
-##    minus their merge base, `A^@` is A's parents, `A^!` is A without them.
+##    minus their merge base.  (`A^@`, `A^!` and `A^-` are refused.)
 ##
 ## Layer 3 is where a command's *starting points* come from, and it is why
-## `rev-list` and `log` never see a range at all: by the time the walk starts,
+## `log` never sees a range at all: by the time the walk starts,
 ## every argument has become a list of commits, each marked interesting or
 ## not.
 ##
@@ -412,9 +412,10 @@ proc looksLikeRev*(repo: Repository, spec: string): bool =
   except GittleError: return false
 
 proc looksLikeCommittish(repo: Repository, spec: string): bool =
-  ## As above, but for the two parent spellings, which need an actual commit:
+  ## As above, but for the parent shorthands, which need an actual commit:
   ## `A^!` on a tree is not the shorthand at all and falls through to being
-  ## read as a name (`builtin/rev-parse.c:try_parent_shorthands`).  The
+  ## read as a name (`builtin/rev-parse.c:try_parent_shorthands`), so only a
+  ## commit before the mark is refused.  The
   ## *range* forms deliberately do not ask this -- git resolves their sides
   ## without dereferencing, so `v1..main` excludes the tag object itself.
   try:
@@ -539,53 +540,26 @@ proc addRevArg*(repo: Repository, arg: string, notMode: bool,
         dest.add RevPoint(oid: a, uninteresting: not notMode, name: lhs)
       return true
 
-  # `A^@` is A's parents; `A^!` is A without them; `A^-<n>` is A without its
-  # n-th parent.  All three are "add some parents, excluded", and the last two
-  # then add A itself, which is the fall-through below.
-  # `A^@` is A's parents; `A^!` is A without them; `A^-<n>` is A without its
-  # n-th parent.  One shape, three rows: which parents, and whether A itself
-  # and its parents are wanted or excluded
-  # (`builtin/rev-parse.c:try_parent_shorthands`).
-  var mark = arg.find("^!")
-  var includeRev = mark >= 0
-  var includeParents = false
-  var only = 0                ## 0 = every parent, n = only the n-th
-  if mark < 0:
-    mark = arg.find("^@")
-    includeParents = mark >= 0
-  if mark >= 0 and mark != arg.len - 2:
-    mark = -1                 # `A^!x` is not the shorthand at all
-  if mark < 0:
-    mark = arg.find("^-")
-    if mark >= 0:
-      let tail = arg[mark + 2 .. ^1]
-      if tail.len > 0 and not tail.allCharsInSet({'0' .. '9'}): mark = -1
-      else:
-        only = if tail.len == 0: 1 else: parseInt(tail)
-        includeRev = true
-        if only == 0: mark = -1
-  if mark > 0 and repo.looksLikeCommittish(arg[0 ..< mark]):
-    let base = arg[0 ..< mark]
-    let o = repo.resolveCommittish(base)
-    let parents = repo.readCommit(o).parents
-    # Too high a parent number is not an error: git falls back to reading the
-    # whole argument as a name, which then fails to resolve and says so.
-    if only <= parents.len:
-      if includeRev: dest.add RevPoint(oid: o, uninteresting: notMode, name: base)
-      for k, p in parents:
-        if only > 0 and k + 1 != only: continue
-        dest.add RevPoint(oid: p, uninteresting: includeParents == notMode,
-                          name: base & "^" & $(k + 1))
-      return true
-
+  # `A^@` (A's parents), `A^!` (A without them) and `A^-<n>` were cut in the
+  # third minimisation pass (docs/minimize-3.md): no use in the recorded
+  # sessions, and `A^..A` / `A~1..A` say the same.  Refused by name rather
+  # than left to fail as an unknown revision.
+  for mark in ["^@", "^!", "^-"]:
+    let at = arg.find(mark)
+    if at <= 0: continue
+    let tail = arg[at + 2 .. ^1]        # `A^!x` is not the shorthand at all
+    if (if mark == "^-": not tail.allCharsInSet({'0' .. '9'}) else: tail.len > 0):
+      continue
+    failIf(repo.looksLikeCommittish(arg[0 ..< at]),
+           "'" & arg & "': the " & mark & " shorthand is out of scope for gittle " &
+           "(docs/minimize-3.md); write the range out")
   var uninteresting = notMode
   if arg.len > 1 and arg[0] == '^':
     uninteresting = not notMode
     arg = arg[1 .. ^1]
 
-  # Not peeled: `rev-parse v1` prints the *tag* object, and `rev-list
-  # --objects` has to list it.  Peeling to a commit is the walk's job, not
-  # the grammar's.
+  # Not peeled: `rev-parse v1` prints the *tag* object.  Peeling to a commit
+  # is the walk's job, not the grammar's.
   let r = repo.tryResolveRev(arg)
   if not r.ok: return false
   dest.add RevPoint(oid: r.oid, uninteresting: uninteresting, name: arg)
@@ -663,9 +637,6 @@ const walkOptions* = [
   opt("--skip", okValue, arg = "<n>", help = "leave out the first <n>"),
   opt("--since|--after", okValue, key = "since", arg = "<date>", help = "commits after the date"),
   opt("--until|--before", okValue, key = "until", arg = "<date>", help = "commits before the date"),
-  opt("--no-walk", okOptValue, arg = "[=unsorted]", help = "the named commits only, no ancestry"),
-  opt("--do-walk"),
-  opt("--parents", help = "print each commit's parents too"),
 ]
 
 proc applyWalkOpt*(w: RevWalk, ri: var RevInput, k, v: string): bool =
@@ -688,14 +659,6 @@ proc applyWalkOpt*(w: RevWalk, ri: var RevInput, k, v: string): bool =
   of "skip": ri.skip = intArg(v)
   of "since": w.maxAge = parseTimestamp(v)
   of "until": w.minAge = parseTimestamp(v)
-  of "no-walk":
-    w.noWalk = true
-    w.noWalkSorted = v != "unsorted"
-  of "do-walk": w.noWalk = false
-  of "parents":
-    # Both sides want it: the walk rewrites parents, the command prints them.
-    w.rewriteParents = true
-    result = false
   else: result = false
 
 proc addRevisionArg*(w: RevWalk, ri: var RevInput, arg: string) =

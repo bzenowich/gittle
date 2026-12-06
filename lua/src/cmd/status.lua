@@ -15,7 +15,7 @@ local synopsis = "[<options>] [--] [<pathspec>…]"
 local options = {
   cli.opt { "-s|--short", help = "the two-column short format" },
   cli.opt { "--long", help = "the descriptive format (the default)" },
-  cli.opt { "--porcelain", "optValue", arg = "[=<version>]", help = "the stable machine format, v1 or v2" },
+  cli.opt { "--porcelain", "optValue", arg = "[=<version>]", help = "the stable machine format, v1" },
   cli.opt { "-b|--branch", help = "include branch information" },
   cli.opt { "-z", help = "NUL-terminate records (implies --porcelain=v1)" },
   cli.opt { "-u|--untracked-files", "optValue", arg = "[<mode>]", help = "no, normal (default) or all" },
@@ -25,8 +25,6 @@ local options = {
             "--renames|--no-renames|--find-renames|--show-stash|-v|--verbose", "refused", help = "docs/08" },
 }
 
-local porcelainVersions = { ["1"] = "porcelainV1", v1 = "porcelainV1",
-                            ["2"] = "porcelainV2", v2 = "porcelainV2" }
 local untrackedModes = { [""] = "normal", normal = "normal", no = "no", all = "all" }
 
 ---Entry point: parse, compute the status, print it in the format asked.
@@ -46,8 +44,11 @@ function M.cmdStatus(c, args)
       nulTerm = true
       if fmt == "long" then fmt = "porcelainV1" end
     elseif k == "porcelain" then
-      fmt = porcelainVersions[v == "" and "1" or v] or
-            util.fail("unsupported porcelain version '" .. v .. "'")
+      -- Version 2 was cut in the third minimisation pass (docs/minimize-3.md):
+      -- no use in the recorded sessions, and v1 says the same things.
+      util.failIf(v ~= "" and v ~= "1" and v ~= "v1",
+        "--porcelain=" .. v .. ": unsupported version; gittle prints v1 only (docs/minimize-3.md)")
+      fmt = "porcelainV1"
     elseif k == "untracked-files" then
       untracked = untrackedModes[v] or util.fail("invalid untracked files mode '" .. v .. "'")
     elseif k == "no-color" then useColor = false

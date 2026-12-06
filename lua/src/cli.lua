@@ -2,8 +2,8 @@
 -- it reads its options.  (cli.nim has the long explanation; the rules are
 -- git's `parse-options.c`, reduced to what gittle's commands use.)
 --
--- The repository is opened lazily, on first `cli.repo(c)`: `hash-object`
--- without `-w`, `config --global` and `version` must work outside one.
+-- The repository is opened lazily, on first `cli.repo(c)`: `init`, `clone`,
+-- `config --global` and `version` must work outside one.
 --
 -- An option is a row in a table; `parse` returns every occurrence in order
 -- plus the positionals, and the usage text is generated from the same rows.

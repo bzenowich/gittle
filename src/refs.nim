@@ -42,9 +42,9 @@
 ## * **Two writers must not interleave.**  The lock file is created with
 ##   `O_CREAT | O_EXCL`, so the second writer fails rather than corrupting.
 ##   This is also why `.lock` is a forbidden suffix in a ref name (refname.nim).
-## * **A compare-and-swap must actually compare.**  `update-ref <ref> <new>
-##   <old>` has to read the current value *while holding the lock*, or the
-##   check is meaningless.
+## * **A compare-and-swap must actually compare.**  `commit` moves HEAD only
+##   if it still names the parent it built on, and has to read the current
+##   value *while holding the lock*, or the check is meaningless.
 ## * **Deleting has two places to look.**  A ref may exist loose, packed, or
 ##   both, and removing only one leaves it visible through the other.
 ##
@@ -86,7 +86,7 @@ type
     logPolicy*: LogRefsPolicy
     identFn*: proc (): Ident {.closure.}
       ## Deferred on purpose: reading refs must never require an identity, and
-      ## demanding one would make `for-each-ref` fail in a repository where
+      ## demanding one would make a `branch` listing fail in a repository where
       ## `user.email` is unset.
     objectKindFn*: proc (o: Oid): ObjectType {.closure.}
       ## The type of an object, or `otBad` if it is not in the database.
@@ -420,10 +420,10 @@ proc appendReflog(s: RefStore, name: string, oldOid, newOid: Oid, msg: string,
 # Writing
 # ---------------------------------------------------------------------------
 #
-# Every write goes through a transaction, even a single one.  `update-ref
-# --stdin` is defined to be all-or-nothing -- a batch that fails must leave
-# every ref exactly as it was -- and a fetch or a push applies a batch of ref
-# updates with the same requirement.  Building the single-ref case on top of
+# Every write goes through a transaction, even a single one.  A fetch applies
+# a batch of ref updates that is all-or-nothing -- a batch that fails must
+# leave every ref exactly as it was, as git's `update-ref --stdin` defines
+# it.  Building the single-ref case on top of
 # the batch case is cheaper than having two code paths that must agree.
 #
 # The shape is the same as git's:
@@ -646,7 +646,7 @@ proc add*(tx: RefTransaction, update: RefUpdate) =
          "invalid ref name: '" & u.name & "'")
   if u.kind == ruSet and u.newOid.isNull:
     # git spells a delete as an update to the null object ID, which is how
-    # `update-ref --stdin` deletes a ref and checks its old value in one
+    # git's `update-ref --stdin` deletes a ref and checks its old value in one
     # command.  Take it at its word rather than refusing.
     u.kind = ruDelete
   if u.kind == ruSetSymbolic:
@@ -717,11 +717,11 @@ proc prepare*(tx: RefTransaction) =
                    noLog: u.noLog)
 
       # Following a symbolic ref is the default for *every* kind of update:
-      # `update-ref HEAD <oid>` moves the branch HEAD names rather than turning
-      # HEAD into a direct ref, and -- less obviously -- `symref-update` on a
-      # symbolic ref rewrites what it points at, not the ref itself.  Only a
-      # caller that passes `noDeref` acts on the named ref directly, which is
-      # what the `symbolic-ref` command and `option no-deref` do.
+      # a `commit` on HEAD moves the branch HEAD names rather than turning
+      # HEAD into a direct ref, and -- less obviously -- git's `symref-update`
+      # on a symbolic ref rewrites what it points at, not the ref itself.  Only
+      # a caller that passes `noDeref` acts on the named ref directly, which is
+      # what `writeSymRef` and a detaching `checkout` do.
       if not u.noDeref:
         var depth = 0
         while true:
@@ -737,7 +737,7 @@ proc prepare*(tx: RefTransaction) =
       # `refs.c:split_head_update` in the transaction layer): HEAD keeps a
       # history of the branch it is on, so *any* update to that branch is
       # logged to HEAD as well -- however the branch was named.  Without this,
-      # `update-ref refs/heads/main` and `branch -m` leave HEAD's reflog with
+      # git's `update-ref refs/heads/main` and `branch -m` leave HEAD's reflog with
       # a hole where the current branch moved.
       if p.alias.len == 0 and p.target != headRef:
         let (_, headTarget, _) = s.resolveRef(headRef)

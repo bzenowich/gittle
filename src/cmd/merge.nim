@@ -97,7 +97,7 @@ proc commitMerge(repo: Repository, idx: Index, parents: seq[Oid],
   ## subject when no tail is given: `merge` records what it *did* ("Merge made
   ## by the 'ort' strategy."), and a merge concluded by hand records what the
   ## user said.
-  result.msg = repo.finalMessage(msg0, useEditor, signoff = false, editTemplate)
+  result.msg = repo.finalMessage(msg0, useEditor, editTemplate)
   result.oid = repo.commitOnHead(idx, parents, getIdent(repo.cfg, irAuthor),
     result.msg,
     reflogPrefix & (if reflogTail.len > 0: reflogTail else: result.msg.subject))
@@ -231,7 +231,7 @@ proc cmdMerge*(c: Ctx, argv: seq[string]): int =
   if ff == ffOnly:
     if repo.cfg.getBool("advice.diverging", true):
       stderr.write "hint: Diverging branches cannot be fast-forwarded: " &
-        "use 'gittle merge --no-ff' or 'gittle rebase' " &
+        "use 'gittle merge --no-ff' " &
         "(advice.diverging false turns this off)\n"
     fail("Not possible to fast-forward, aborting.")
 

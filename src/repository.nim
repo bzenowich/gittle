@@ -80,7 +80,7 @@ const
   knownExtensions = [
     # name                  the one value gittle accepts, and why not otherwise
     ("noop",               anyValue, ""),
-    ("preciousobjects",    anyValue, ""),  # honored by gc, which never deletes
+    ("preciousobjects",    anyValue, ""),  # honored: gittle never deletes an object
     ("worktreeconfig",     anyValue, ""),  # supported; no on-disk format changes
     ("relativeworktrees",  anyValue, ""),  # likewise
     ("objectformat",       "sha1",
@@ -269,10 +269,10 @@ proc writeObject*(r: Repository, kind: ObjectType, data: string): Oid =
   ## Write an object, unless it is already here.
   ##
   ## The existence check covers packs as well as loose files, which matters:
-  ## `write-tree` rewrites every tree in the repository, and without this a
-  ## single run would litter the object store with thousands of loose copies of
-  ## objects that are already in a pack.  git makes the same check
-  ## (`freshen_packed_object`).
+  ## `commit` rewrites every tree in the index on every run (there is no cache
+  ## tree), and without this a single run would litter the object store with
+  ## thousands of loose copies of objects that are already in a pack.  git
+  ## makes the same check (`freshen_packed_object`).
   result = hashObject(kind, data)
   if r.hasObject(result): return
   discard writeLoose(r.objDirs[0], kind, data)
@@ -357,7 +357,7 @@ proc peelTo*(r: Repository, start: Oid, want: ObjectType):
     tuple[oid: Oid, obj: GitObject] =
   ## Follow a name to the type actually wanted: a tag yields what it points at,
   ## a commit yields its tree.  This is what makes `<tree-ish>` an argument type
-  ## rather than a literal tree -- `ls-tree HEAD` and `cat-file tree v1.0` both
+  ## rather than a literal tree -- `diff HEAD` and `cat-file tree v1.0` both
   ## end up here.  Both the object and its name come back, because callers want
   ## one or the other and re-hashing to recover the name would be absurd.
   var o = start

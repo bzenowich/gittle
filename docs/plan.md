@@ -8,7 +8,9 @@ of §7 are built (nine is empty, cut with the server), then the optimisation
 and refactoring pass §5 defers to this point ran: 44 commands, **11,724
 lines of code** (§5.5), every function documented, all compared against real
 git by `tests/oracle.sh`. [`minimize.md`](minimize.md) is that pass's record.
-What remains is the v2 backlog in §8.
+Two more passes followed; the third (2026-12-05, [`minimize-3.md`](minimize-3.md))
+cut to the commands a developer needs, leaving **29 commands and 9,841
+lines** (§5.6). What remains is fixes, and the v2 backlog in §8.
 
 This document records the goals, the design rules that follow from them, and
 the scope. The per-command selections live in `01`–`15`; this file explains
@@ -249,6 +251,20 @@ option count below is v1's; `minimize.md` §2.2 has what the pass found in
 use and what it trimmed.
 
 ### Commands in v1, as minimised
+
+*As of the third pass (§5.6); the first pass's list follows it.*
+
+| Group | Commands |
+|---|---|
+| Create | `init` `clone` `config` |
+| Inspect | `status` `log` `show` `diff` `reflog` |
+| Modify | `add` `stage` `rm` `restore` `reset` |
+| Commit | `commit` `tag` `stash` |
+| Branch | `branch` `checkout` `switch` `merge` `cherry-pick` `revert` |
+| Remote (client) | `fetch` `push` `pull` `remote` |
+| Plumbing (read) | `cat-file` `ls-files` `rev-parse` `merge-base` |
+
+The first pass's list:
 
 | Group | Commands |
 |---|---|
@@ -554,6 +570,24 @@ to `diff(1)`; and the output formatting that existed only to match git byte
 for byte -- the diffstat's column fitting, three date modes, the status
 advice layer, six paragraphs of push advice -- went, with the oracle
 comparing state and machine-readable output exactly and prose by content.
+
+### 5.6 After the third minimisation pass
+
+**9,841 lines**, from 11,636 after the 12-05 review's fixes: −1,795, 15%.
+[`minimize-3.md`](minimize-3.md) §8 has each step. The pass asked a new
+question -- not "what is unused" but "what does a more basic command already
+answer" -- and took `rebase`, `worktree`, `mv`, `clean`, eleven plumbing and
+search commands, and the zero-use options of the commands that stayed.
+
+| | minimised | third pass |
+|---|---:|---:|
+| commands | 44 | 29 |
+| the command layer (files) | 4,155 (44) | 2,922 (26) |
+| the engines | 7,551 | 6,919 |
+
+The tree had grown back by 575 lines between the second pass and the
+third, all of it correct behavior added by reviews. The third pass's target
+was therefore 9,850, not 10,000, to leave room for the next review.
 
 ---
 

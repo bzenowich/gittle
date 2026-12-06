@@ -5,8 +5,8 @@
 ## not be walked at all, `.git` must never be entered, and a directory that
 ## contains a repository of its own is not a directory for these purposes.
 ##
-## `add` uses it to find new files; `status`, `clean` and `ls-files -o` in
-## later phases ask the same question with a different answer wanted.
+## `add` uses it to find new files; `status` and `ls-files -o` ask the same
+## question with a different answer wanted.
 ##
 ## ## Pruning is not an optimisation here
 ##

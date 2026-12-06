@@ -136,7 +136,7 @@ proc cmdRevParse*(c: Ctx, args: seq[string]): int =
       # shortest name that still resolves to the ref asked about.
       #
       # This must be defaulted here and not in `refs.shortenRef`, whose loose
-      # default is what `branch`, `worktree` and `status` listings want, as
+      # default is what `branch` and `status` listings want, as
       # git's do.
       abbrevRef = true
       strictRef = not arg.endsWith("=loose")

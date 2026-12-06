@@ -24,7 +24,7 @@
 ## Magic gittle implements: `literal`, `glob`, `icase`, `top`, `exclude`.
 ## `attr` needs gitattributes, which decision 6 cuts.  An unknown magic word is
 ## refused rather than ignored -- silently matching more than was asked for is
-## how a `clean` deletes the wrong thing.
+## how an `rm` deletes the wrong thing.
 ##
 ## ## Exclusion is not a pattern, it is a filter
 ##
@@ -78,14 +78,6 @@ proc applyPrefix(pattern, prefix: string, top: bool): string =
   failIf(result == ".." or result.startsWith("../"),
          "'" & pattern & "' is outside the repository")
   if result == ".": result = ""
-
-proc inPrefix*(path, prefix: string): string =
-  ## A plain path name, as typed in the directory `prefix`, made root-relative.
-  ##
-  ## Not everything that takes a path takes a *pathspec*: `mv`, `rm`'s working
-  ## tree half and `check-ignore` all name files outright, and they resolve
-  ## `..` the same way a pathspec does (`prefix_path`).
-  applyPrefix(path, prefix, false)
 
 proc parseItem(spec, prefix: string): PathspecItem =
   ## One pathspec into its parts: the magic (`:(top)`, `:/`, `:!`), the
@@ -276,10 +268,10 @@ proc relativeTo*(path, prefix: string): string =
   ## the command was run in.  git prints `../abspath.c` for something above
   ## that directory, and no leading `./` for the common case.
   ##
-  ## Free of `Pathspec` because three commands need it without having one to
-  ## hand: `status` and `grep` print every path this way by default, and
-  ## `diff` prints none of them this way -- a patch is always root-relative,
-  ## because it has to apply from the root.
+  ## Free of `Pathspec` because `status` needs it without having one to
+  ## hand: it prints every path this way by default, where `diff` prints none
+  ## of them this way -- a patch is always root-relative, because it has to
+  ## apply from the root.
   if prefix.len == 0: return path
   if path.startsWith(prefix): return path[prefix.len .. ^1]
   relativePath(path, prefix.strip(leading = false, chars = {'/'}))

@@ -10,8 +10,8 @@
 ## The repository itself is opened **lazily**, on first use, and that is a
 ## deliberate choice rather than a micro-optimisation.  Opening it runs
 ## repository discovery and the extension gate, either of which can fail --
-## and several commands must work where that would: `hash-object` without `-w`
-## hashes a file that need not be in a repository at all, `config --global`
+## and several commands must work where that would: `init` and `clone` make
+## the repository that discovery would look for, `config --global`
 ## edits a file outside any repository, and `version` must never go looking for
 ## one.  A command that genuinely needs a repository simply touches `c.repo`
 ## and gets the error for free.
@@ -41,12 +41,12 @@
 ## | `--` | the end of the options; everything after is positional |
 ## | `--untr=all` | a unique prefix of a long option, unless the command opts out |
 ## | `-` | positional: a file name meaning standard input |
-## | `-h`, `--help` | the generated usage, exit 0 -- unless the table claims `-h` for itself (`grep -h`) |
+## | `-h`, `--help` | the generated usage, exit 0 -- unless the table claims `-h` for itself |
 ##
 ## **Abbreviation is git's, and so is where it stops.**  parse-options takes
 ## any unique prefix of a long option (`status --untr=all`,
 ## `parse-options.c:parse_long_opt`), and so does every gittle command by
-## default.  `log`, `show`, `diff`, `rev-list` and `reflog` do not: git reads
+## default.  `log`, `show`, `diff` and `reflog` do not: git reads
 ## their options in `revision.c` and `diff.c`, by exact name, and refuses
 ## `log --onel` -- so they pass `abbrev = false` and refuse it too.  A prefix
 ## of two rows' names is refused as ambiguous, naming both, as git does.
@@ -74,7 +74,7 @@ type
       ## What the reflog should call whatever happens next, when it is not the
       ## running command's own name.  git carries this in `GIT_REFLOG_ACTION`
       ## and it exists for exactly one situation: `pull` runs a fetch and then
-      ## a merge or a rebase, and every entry all three write says `pull`.
+      ## a merge, and every entry both write says `pull`.
     cached: Repository
 
 proc repo*(c: Ctx): Repository =
@@ -185,7 +185,7 @@ proc abbrevArg*(v: string): int =
 iterator occurrences*(o: Opts): tuple[key, value: string] =
   ## In command-line order, for the families whose meaning depends on it.
   ## Positionals are in the sequence too, under the empty key, and `--` under
-  ## its own: `rev-list A --not B` has to know which side of `--not` each
+  ## its own: `log A --not B` has to know which side of `--not` each
   ## revision was on.
   for s in o.seen: yield s
 
@@ -208,7 +208,7 @@ proc usage*(cmd, synopsis: string, spec: openArray[Opt]): string =
 proc parse*(spec: openArray[Opt], argv: openArray[string], cmd, synopsis: string,
             numeric = false, abbrev = true): Opts =
   ## Read `argv` against the table.  `numeric` admits `-<digits>` as the key
-  ## `n`, which `log` and `rev-list` take and nothing else does -- a command
+  ## `n`, which `log` and `reflog` take and nothing else does -- a command
   ## that allows it cannot bundle short options that are digits, which none
   ## are.  `abbrev` admits a unique prefix of a long option (the module
   ## comment says which commands turn it off).

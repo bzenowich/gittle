@@ -109,7 +109,6 @@ proc cmdShow*(c: Ctx, args: seq[string]): int =
   # whole of what distinguishes them once the walk is limited to one commit.
   if dopts.formats.card == 0: dopts.formats = {dfPatch}
   checkDiffOpts(dopts)
-  opts.nulTerminate = dopts.nulTerminate
 
   opts.abbrev = if abbrevLen > 0: abbrevLen else: repo.autoAbbrev
   # git has one `--abbrev`, shared by the commit header and the diff's `index`
@@ -148,7 +147,7 @@ proc cmdShow*(c: Ctx, args: seq[string]): int =
         # a tag from the commit it names.
         let commit = parseCommit(obj.data)
         if not repo.changesPaths(commit, ps): break
-        if shownOne: stdout.write entrySeparator(opts.kind, dopts.nulTerminate)
+        if shownOne: stdout.write entrySeparator(opts.kind)
         stdout.write withDiff(o, commit)
       of otTag:
         # A tag is separated from whatever preceded it by a bare newline

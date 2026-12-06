@@ -1,12 +1,12 @@
 ## `commit` -- record the staged content as a new commit.
 ##
 ## In scope (docs/06): `<pathspec>…`, `-a`, `-m`, `-F`, `-e`/`--no-edit`,
-## `-s`/`--signoff`, `--author`, `--date`, `--amend`, `--allow-empty`,
-## `--allow-empty-message`, `-n`/`--no-verify`, `-q`, `--`.  `--verify` and
-## `--no-signoff` were cut in the second minimisation pass (docs/minimize-2.md
-## B4): they negate flags that are already off, so nothing but a script that
-## had already said `-s` or `-n` could want them, and no such script exists in
-## either tool-call log.
+## `--author`, `--date`, `--amend`, `--allow-empty`,
+## `--allow-empty-message`, `-n`/`--no-verify`, `-q`, `--`.  `--verify` was
+## cut in the second minimisation pass (docs/minimize-2.md B4): it negates a
+## flag that is already off.  `-s`/`--signoff` went in the third
+## (docs/minimize-3.md): no use in the recorded sessions, and the trailer can
+## be written into the message.
 ##
 ## ## The order of operations, and why it is that order
 ##
@@ -106,7 +106,7 @@ proc reportNothingToCommit(repo: Repository, idx: Index): int =
   1
 
 proc prepareMessage(repo: Repository, messages: seq[string], op: Operation,
-                    amended: string, signoff, useEditor: bool): string =
+                    amended: string, useEditor: bool): string =
   ## Step 2: assemble the message and put it where `commit-msg` can rewrite it.
   ##
   ## The sources, in order: `-m`/`-F`, then the message the operation in
@@ -119,15 +119,12 @@ proc prepareMessage(repo: Repository, messages: seq[string], op: Operation,
   var msg = joinMessages(messages)
   if messages.len == 0 and op != opNone: msg = repo.readState("MERGE_MSG")
   if messages.len == 0 and msg.len == 0: msg = amended
-  if signoff:
-    msg = appendSignoff(cleanupMessage(msg, dropComments = false),
-                        getIdent(repo.cfg, irCommitter))
   result = repo.gitDir / "COMMIT_EDITMSG"
   writeFile(result, msg & (if useEditor: editTemplate else: ""))
   if useEditor: launchEditor(repo.cfg, result)
 
 const
-  synopsis = "[-a] [-m <msg>] [-F <file>] [--amend] [--author=<author>] [--date=<date>]\n[-s] [-q] [--allow-empty] [--allow-empty-message] [--no-verify] [-e|--no-edit] [--] [<pathspec>…]"
+  synopsis = "[-a] [-m <msg>] [-F <file>] [--amend] [--author=<author>] [--date=<date>]\n[-q] [--allow-empty] [--allow-empty-message] [--no-verify] [-e|--no-edit] [--] [<pathspec>…]"
   options = [
     opt("-a|--all", help = "stage every tracked change first"),
     opt("-m|--message", okValue, arg = "<msg>", help = "the message; repeatable, paragraphs joined"),
@@ -135,15 +132,14 @@ const
     opt("--amend", help = "replace the tip commit"),
     opt("--allow-empty", help = "record a commit with no change"),
     opt("--allow-empty-message", help = "record a commit whose message is empty"),
-    opt("-s|--signoff", help = "add a Signed-off-by trailer"),
     opt("-q|--quiet", help = "print no summary"),
     opt("-n|--no-verify", help = "skip the pre-commit and commit-msg hooks"),
     opt("-e|--edit", help = "open the editor even when a message was given"),
     opt("--no-edit", help = "never open the editor"),
     opt("--author", okValue, arg = "<author>", help = "override the author, `A U Thor <a@b>`"),
     opt("--date", okValue, arg = "<date>", help = "override the author date"),
-    opt("--verify|--no-signoff", okRefused,
-        help = "nothing to negate: the hooks run and no trailer is added unless -n or -s says so"),
+    opt("--verify", okRefused, help = "nothing to negate: the hooks run unless -n says so"),
+    opt("-s|--signoff|--no-signoff", okRefused, help = "docs/minimize-3.md: write the trailer into the message"),
     opt("-p|--patch|-i|--include|-o|--only|-v|--verbose|--dry-run|--short|--porcelain|" &
         "-C|--reuse-message|--fixup|--squash|--cleanup|--reset-author", okRefused, help = "docs/06"),
   ]
@@ -255,7 +251,7 @@ proc cmdCommit*(c: Ctx, argv: seq[string]): int =
   let useEditor = (messages.len == 0 and not o.has("no-edit")) or o.has("edit")
   let msgFile = prepareMessage(repo, messages, op,
                                (if haveOld: oldCommit.message else: ""),
-                               o.has("signoff"), useEditor)
+                               useEditor)
 
   # 3. commit-msg, which may rewrite the file.
   if not noVerify:
@@ -303,7 +299,7 @@ proc cmdCommit*(c: Ctx, argv: seq[string]): int =
   if indexDirty: idx.writeIndex()
 
   # The `[main abc1234] subject` line and the counts under it, which
-  # `cherry-pick`, `rebase --continue` and `merge --continue` all print too:
+  # `cherry-pick` and `merge --continue` both print too:
   # one renderer, in sequencer.nim.  A commit made on a detached HEAD or with
   # an author who is not the committer says so, and an amended or replayed
   # commit prints its date because that date is *not* this moment

@@ -6,14 +6,16 @@ share a repository with real git, and plausible in a busybox-class environment.
 - **On-disk compatible.** A gittle repository *is* a git repository. Real git
   and gittle operate on the same working tree, in any order, without either
   noticing.
-- **45 commands**, covering the daily loop for a human or an agent — from
-  `init` and `add` through `merge`, `rebase`, `stash` and `worktree` to
-  `clone`, `fetch` and `push`.
+- **29 commands**, covering the daily loop for a human or an agent — from
+  `init` and `add` through `merge`, `cherry-pick` and `stash` to `clone`,
+  `fetch` and `push`. The set was chosen from 6,367 recorded invocations:
+  where a basic command answers the same question, the basic command is the
+  one gittle has.
 - **A transport client, not a server**: gittle clones from, fetches from and
   pushes to an ordinary git host over ssh; it does not host one.
-- **One static binary**, busybox-style `argv[0]` dispatch, ~3.2 MB.
-- **11,290 lines of Nim** across 80 files, every function documented — plus
-  6,997 lines of comment, which do not count against the budget, because
+- **One static binary**, busybox-style `argv[0]` dispatch, ~2.8 MB.
+- **9,841 lines of Nim** across 65 files, every function documented — plus
+  6,228 lines of comment, which do not count against the budget, because
   being readable was the point.
 - **Two runtime dependencies**: zlib, linked, and `diff(1)` on `PATH` — the
   edit script comes from the `diff` every Unix has, gittle does the rest.
@@ -66,17 +68,20 @@ phase's eleven bugs were found.
 
 | | |
 |---|---:|
-| commands | 45 |
-| lines of code (non-blank, non-comment) | 11,290 |
-| of which engine (`src/*.nim`, 39 files) | 7,051 |
-| of which commands (`src/cmd/*.nim`, 41 files) | 4,239 |
+| commands | 29 |
+| lines of code (non-blank, non-comment) | 9,841 |
+| of which engine (`src/*.nim`, 39 files) | 6,919 |
+| of which commands (`src/cmd/*.nim`, 26 files) | 2,922 |
 | oracle checks | 180 |
-| binary, dynamic / static | 2.3 MB / 3.2 MB |
+| binary, dynamic / static | 1.9 MB / 2.8 MB |
 
 The history: 13,872 lines at feature-complete, 11,724 after the first
 minimisation pass ([`docs/minimize.md`](docs/minimize.md)), 11,124 after the
 second ([`docs/minimize-2.md`](docs/minimize-2.md)), 11,290 after the
-fixes and additions of [`docs/review-10-03.md`](docs/review-10-03.md). Both documents record
+fixes and additions of [`docs/review-10-03.md`](docs/review-10-03.md),
+11,636 after [`docs/review-12-05.md`](docs/review-12-05.md), and 9,841 after
+the third pass ([`docs/minimize-3.md`](docs/minimize-3.md)), which cut to the
+commands a developer actually needs. The documents record
 what was cut, why, and what each cut cost — including the estimates that were
 wrong and the reason they were wrong.
 
@@ -131,21 +136,20 @@ so each divergence below is *tested* rather than merely absent.
 
 ## What is supported
 
-45 commands. Every option each one takes is in `gittle <command> -h`, which is
+29 commands. Every option each one takes is in `gittle <command> -h`, which is
 generated from the same table the parser reads, so a command cannot document
 an option it does not have.
 
 | Area | Commands | Notes |
 |---|---|---|
 | Repository | `init`, `clone`, `config` | `--bare`, `-b <branch>`; `config` in `list`/`get`/`set`/`unset` form or the older `--get`/`--unset`/`-l`/`<key> [<value>]` spelling, local, global or a named file |
-| Staging | `add` (`stage`), `rm`, `mv`, `restore`, `reset` | pathspecs with `literal`, `glob`, `icase`, `top` and `exclude` magic; `reset --soft/--mixed/--hard` |
-| Inspection | `status`, `diff`, `log`, `show`, `grep`, `reflog` | `status` in long, `-s`, `--porcelain=v1` and `v2` forms; `diff` as patch, `--stat`, `--numstat`, `--raw`, `--name-only`, `--name-status`, `-z`, `-U<n>`, `-S`, `--diff-filter` (which also limit `log`); `grep` with `-c`, `-I`, `-l`/`-L`; `--color` on all of them |
-| History | `rev-list`, `rev-parse`, `merge-base`, `for-each-ref`, `cat-file`, `ls-tree`, `ls-files`, `hash-object`, `write-tree` | `--topo-order`, `--date-order`, `--reverse`, `--first-parent`, `--left-right`, `--objects`, `--grep`/`--author`, `--since`/`--until` (ISO dates), `--pretty=<format>` including `format:<fmt>` |
-| Branches | `branch`, `checkout`, `switch`, `tag`, `update-ref` | create, delete, rename, list, `--contains`; upstream tracking via `-t`, reported by `branch -vv` and `status` |
-| Merging | `merge`, `merge-file`, `cherry-pick`, `revert`, `rebase`, `stash` | one three-way strategy, recursive over multiple merge bases, byte-identical conflict markers; `merge`, `cherry-pick`, `revert` and `rebase` stop, resume and abort through the same on-disk sequencer state, interchangeably with git's |
-| Remotes | `remote`, `ls-remote`, `fetch`, `pull`, `push` | ssh and local-path URLs, protocol v0; `ls-remote` with patterns, `--branches`, `--tags`, `--refs`; refspecs, `--force`, `--force-with-lease`, `--prune`, `--tags`, `-u`, `--dry-run`, delete-by-refspec |
-| Working trees | `worktree` | `add`, `list`, `move`, `remove`, `prune`; a branch is checked out in at most one worktree, enforced across `worktree`, `checkout`, `switch` and `branch` |
-| Housekeeping | `gc`, `clean`, `check-ignore` | `clean -x` means "as if there were no ignore files", not "delete ignored files too"; `gc` is a fetch with chosen haves — the remote's `pack-objects` sends this repository's own history back as one properly deltified pack — so it is additive, never prunes, and runs by hand or on its own at the end of a push once `gc.auto` loose objects have piled up |
+| Staging | `add` (`stage`), `rm`, `restore`, `reset` | pathspecs with `literal`, `glob`, `icase`, `top` and `exclude` magic; `reset --soft/--mixed/--hard` |
+| Inspection | `status`, `diff`, `log`, `show`, `reflog` | `status` in long, `-s` and `--porcelain` (v1) forms, `-z`; `diff` as patch, `--stat`, `--numstat`, `--name-only`, `--name-status`, `-U<n>`, `-S`, `--diff-filter` (which also limit `log`); `--color` on all of them |
+| History | `rev-parse`, `merge-base`, `cat-file`, `ls-files` | `log` with `--reverse`, `--first-parent`, `--left-right`, `--merges`, `--grep`/`--author` (fixed strings), `--since`/`--until` (ISO dates), `--pretty=<format>` including `format:<fmt>`; `merge-base --is-ancestor`; `cat-file -p`/`-t`/`-s`/`-e`/`--batch` |
+| Branches | `branch`, `checkout`, `switch`, `tag` | create, delete, rename, list, `--contains`; upstream tracking via `-t`, reported by `branch -vv` and `status` |
+| Merging | `merge`, `cherry-pick`, `revert`, `stash` | one three-way strategy, recursive over multiple merge bases, byte-identical conflict markers; `merge`, `cherry-pick` and `revert` stop, resume and abort through the same on-disk sequencer state, interchangeably with git's; `status` recognises a rebase git left in progress |
+| Remotes | `remote`, `fetch`, `pull`, `push` | ssh and local-path URLs, protocol v0; refspecs, `--force`, `--force-with-lease`, `--prune`, `--tags`, `-u`, `--dry-run`, delete-by-refspec |
+| Working trees | — | gittle runs inside a linked worktree git made, and `checkout`, `switch` and `branch` refuse to move a branch checked out in another one; making worktrees is git's job |
 
 And the engine underneath them:
 
@@ -155,10 +159,10 @@ And the engine underneath them:
 | Packing | deltas are **reused, never searched for**: on this repository, existing deltas copied through give 309 MiB against git's searched 304 MiB, in 2.4 seconds |
 | Index | reads v2, v3 and v4; writes v2, or v3 when an entry needs extended flags — git's own rule. Handles racily-clean entries and `index.skipHash`'s zeroed checksum |
 | Refs | the `files` backend: loose refs, `packed-refs`, symrefs, reflogs, `HEAD` in a linked worktree |
-| Revisions | `HEAD~3`, `A^2`, `v1.0^{}`, `A..B`, `A...B`, `A^!`, `A^@`, `tree:path`, `:0:path`, `@{upstream}`, `stash@{2}` |
+| Revisions | `HEAD~3`, `A^2`, `v1.0^{}`, `A..B`, `A...B`, `tree:path`, `:0:path`, `@{upstream}`, `stash@{2}` |
 | Ignore | `.gitignore` at every level, `info/exclude`, `core.excludesFile`, with git's negation, anchoring, basename and precedence rules |
 | Hooks | `pre-commit` and `commit-msg`, honoring `core.hooksPath`; `--no-verify` bypasses both |
-| Config | the `.gitconfig` format, multi-valued keys included (`include.path` and `includeIf` are not); `core.bare`, `core.editor`, `core.excludesFile`, `core.hooksPath`, `core.logAllRefUpdates`, `user.name`, `user.email`, `init.defaultBranch`, `pull.rebase`, `branch.autoSetupMerge`, `remote.pushDefault`, `clean.requireForce`, `gc.auto`, `status.relativePaths`, `advice.*` |
+| Config | the `.gitconfig` format, multi-valued keys included (`include.path` and `includeIf` are not); `core.bare`, `core.editor`, `core.excludesFile`, `core.hooksPath`, `core.logAllRefUpdates`, `user.name`, `user.email`, `init.defaultBranch`, `branch.autoSetupMerge`, `remote.pushDefault`, `status.relativePaths`, `advice.*` |
 | Extensions | a general gate: an unknown `extensions.*` key, or a value gittle cannot honor, refuses the repository by name rather than corrupting it, which is what the format specification requires |
 
 ## What is not supported
@@ -177,6 +181,7 @@ and the oracle asserts that it does.
 | **Rename and copy detection** — `-M`, `-C` | ~2,000 lines of C for a similarity matrix. A rename shows as a delete and an add; the tests pass git `--no-renames` so the difference is compared, not hidden |
 | **Patch workflows** — `apply`, `am`, `format-patch`, `send-email` | First item of the v2 backlog: `apply` unlocks the rest |
 | **`blame`, `bisect`, `describe`, `shortlog`, `log --graph`** | Each is an engine behind one command. v2 backlog |
+| **Commands a basic one answers** — `rebase`, `worktree`, `mv`, `clean`, `grep`, `gc`, `rev-list`, `ls-tree`, `for-each-ref`, `ls-remote`, `check-ignore`, `merge-file`, `update-ref`, `hash-object`, `write-tree` | Cut in the third minimisation pass, each with its replacement: `merge` or `cherry-pick` for `rebase`, a second `clone` for `worktree`, `grep(1)` for `grep`, `log` for `rev-list`, `git gc` itself — a gittle repository is a git repository. [`docs/minimize-3.md`](docs/minimize-3.md) §3 |
 | **Interactive anything** — `add -p`/`-i`, `rebase -i`, `difftool`, `mergetool`, GUIs | R6: no subsystem that exists to serve one option |
 | **Combined diffs for merges** — `-c`, `--cc` | `log`/`show` print a merge with no diff, which is `--diff-merges=off` |
 | **Other merge strategies** — octopus, `resolve`, `-X` options | One strategy, which refuses rather than guessing on any structural ambiguity (plan.md R5) |
@@ -190,7 +195,7 @@ and the oracle asserts that it does.
 | **Revision spellings** `:/text`, `^{/regex}`, `@{-1}`, `@{push}` | Zero uses across the 509 logged invocations; each is a second walk or a second model. They refuse loudly rather than being reinterpreted as a path |
 | **`--date=relative`** | Cut in the first minimisation pass |
 | **Notes, replace, bundle, archive, filter-branch, maintenance** | Not in the daily loop |
-| **Unshipped plumbing** — `update-index`, `read-tree`, `symbolic-ref`, `commit-tree`, `pack-objects`, `index-pack`, and never-in-scope `fsck`, `repack`, `prune`, `count-objects`, `show-ref`, `name-rev`, `verify-pack` | The first six (and `ls-remote`, since restored) were command-line wrappers over engines that stayed; nothing called them, so ~706 lines came out in the first minimisation pass. `rev-parse`, `for-each-ref`, `cat-file`, `ls-tree`, `ls-files` and `write-tree` cover what the logs actually type |
+| **Unshipped plumbing** — `update-index`, `read-tree`, `symbolic-ref`, `commit-tree`, `pack-objects`, `index-pack`, and never-in-scope `fsck`, `repack`, `prune`, `count-objects`, `show-ref`, `name-rev`, `verify-pack` | The first six were command-line wrappers over engines that stayed; nothing called them, so ~706 lines came out in the first minimisation pass. `rev-parse`, `cat-file` and `ls-files` cover what the logs actually type |
 | **Foreign SCM bridges** — `svn`, `p4`, `cvs*` | Not in scope at any point |
 | **A pager, and credential helpers** | gittle never pages; ssh does the authentication |
 

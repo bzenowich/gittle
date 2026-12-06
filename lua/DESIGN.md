@@ -1,7 +1,7 @@
 # gittle in LuaJIT — design and porting conventions
 
 `lua/` is a port of gittle (the Nim tree in `../src`) to LuaJIT 2.1. It is
-the same program: the same 45 commands, the same on-disk and on-wire bytes,
+the same program: the same 29 commands, the same on-disk and on-wire bytes,
 judged by the same differential oracle (`GITTLE=lua/gittle tests/oracle.sh`).
 What changes is the representation of every data structure, which is the
 interesting part of the exercise, and is what this file records.
@@ -142,7 +142,6 @@ plain numbers instead** -- a LuaJIT table costs a GC allocation that a Nim
 | `LogRefsPolicy`, transaction state (refs) | strings | enums are strings throughout |
 | `Ident` (ident) | table with a metatable (`__tostring`, `__concat`) | `"tagger " .. id` reads like Nim's `&` |
 | `Config` (config) | `{entries = {{key, value, isBool}}}`; `getAll` arrays callable as iterators | |
-| `Regex` (regex) | `{re = cdata}` from POSIX `regcomp` via FFI, freed by `ffi.gc` | the Nim leaked it |
 | `DiffPair` (diffcore) | one table constructor per path, all fields written | no `pairs` copy (`next` is not JIT-compiled) |
 | `Hunk`, `DiffLine` (diff) | tables; line kinds `"context"|"delete"|"add"` | |
 | pkt-lines (transport) | payload string, nil for flush; 64 KiB buffered reads | no read(2) per packet |
@@ -159,7 +158,7 @@ plain numbers instead** -- a LuaJIT table costs a GC allocation that a Nim
 - **`util.sortStable`** returns after one pass on input already in order -- the
   common case for a tree walked depth first, or an index.
 - **Reading a whole file into a string** holds it twice at the peak (`io`'s
-  buffer and the string). `hash-object` hashes from an `mmap` instead.
+  buffer and the string). Packs and pack indexes are `mmap`ed instead.
 - **stdout** stays block-buffered; a write to stderr flushes it only when the
   buffer ends in `echo`ed text, reproducing the Nim build's interleaving
   (`gittle.lua`).
@@ -169,7 +168,7 @@ plain numbers instead** -- a LuaJIT table costs a GC allocation that a Nim
 These are what keep forty modules written in parallel compatible.
 
 1. **One file per Nim module**, `local M = {} … return M`, required by bare
-   name: `require "repository"`, `require "cmd.foreachref"`. If two modules
+   name: `require "repository"`, `require "cmd.fetch"`. If two modules
    would require each other at load time, require lazily inside the function.
 2. **Exported procs keep their Nim name** as `M.name`; private procs become
    `local function`. Same camelCase. The only renames are in the table in §3.
@@ -233,7 +232,9 @@ These are what keep forty modules written in parallel compatible.
     the index file) in FFI memory or in one string read with `string.byte`.
 18. **No globals.** LuaLS flags them.
 19. **Layout** (applied by the line-count pass of 2026-12-02, which took the
-    tree from 14,435 to 13,813 lines without touching what a line does):
+    tree from 14,435 to 13,813 lines without touching what a line does;
+    the third minimisation pass, docs/minimize-3.md, then cut sixteen
+    commands and took it to 11,711):
     - the `require`s go several to a `local` line, up to 100 columns, in the
       order they were written;
     - a block whose body is one short statement goes on one line:

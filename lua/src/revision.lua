@@ -6,8 +6,8 @@
 -- 2. **A `<rev>`**: a name with suffix operators applied right to left --
 --    `^<n>`, `~<n>`, `^{<type>}`, `^{}`, `<tree-ish>:<path>`, `:<n>:<path>`
 --    (`object-name.c:get_oid_1` scans from the right, recursively).
--- 3. **A revision argument**: `^A`, `A..B`, `A...B`, `A^@`, `A^!`, `A^-<n>`,
---    and the walk options `log` and `rev-list` share.
+-- 3. **A revision argument**: `^A`, `A..B`, `A...B` (`A^@`, `A^!` and `A^-`
+--    are refused), and the walk options `log` takes.
 --
 -- Refused by name, not implemented: `:/<text>`, `^{/<text>}`, `@{<date>}`,
 -- `@{-<n>}`, `@{push}` (src/revision.nim explains each).
@@ -390,7 +390,8 @@ function M.looksLikeRev(repo, spec)
 end
 
 ---As `looksLikeRev`, but it must peel to a commit (`A^!` on a tree is not
----the shorthand: `builtin/rev-parse.c:try_parent_shorthands`).
+---the shorthand: `builtin/rev-parse.c:try_parent_shorthands`), so only a
+---commit before the mark is refused.
 local function looksLikeCommittish(repo, spec)
   local ok, r = pcall(function()
     local o = tryResolveRev(repo, spec)
@@ -512,44 +513,21 @@ function M.addRevArg(repo, arg, notMode, dest)
     end
   end
 
-  -- `A^@` (A's parents), `A^!` (A without them), `A^-<n>` (A without its
-  -- n-th parent): one shape, three rows.  Positions here are 1-based.
-  local mark = find(arg, "^!", 1, true)
-  local includeRev = mark ~= nil
-  local includeParents = false
-  local only = 0               -- 0 = every parent, n = only the n-th
-  if not mark then
-    mark = find(arg, "^@", 1, true)
-    includeParents = mark ~= nil
-  end
-  if mark and mark ~= #arg - 1 then mark = nil end   -- `A^!x` is not it
-  if not mark then
-    mark = find(arg, "^-", 1, true)
-    if mark then
-      local tail = sub(arg, mark + 2)
-      if tail ~= "" and not str.allDigits(tail) then mark = nil
-      else
-        only = tail == "" and 1 or tonumber(tail)
-        includeRev = true
-        if only == 0 then mark = nil end
-      end
+  -- `A^@` (A's parents), `A^!` (A without them) and `A^-<n>` were cut in the
+  -- third minimisation pass (docs/minimize-3.md): no use in the recorded
+  -- sessions, and `A^..A` / `A~1..A` say the same.  Refused by name rather
+  -- than left to fail as an unknown revision.  Positions here are 1-based.
+  for _, mark in ipairs { "^@", "^!", "^-" } do
+    local at = find(arg, mark, 1, true)
+    if at and at > 1 then
+      local tail = sub(arg, at + 2)        -- `A^!x` is not the shorthand at all
+      local isMark = mark == "^-" and (tail == "" or str.allDigits(tail)) or
+                     mark ~= "^-" and tail == ""
+      failIf(isMark and looksLikeCommittish(repo, sub(arg, 1, at - 1)),
+             "'" .. arg .. "': the " .. mark .. " shorthand is out of scope for gittle " ..
+             "(docs/minimize-3.md); write the range out")
     end
   end
-  if mark and mark > 1 and looksLikeCommittish(repo, sub(arg, 1, mark - 1)) then
-    local base = sub(arg, 1, mark - 1)
-    local o = M.resolveCommittish(repo, base)
-    local parents = revwalk.readCommit(repo, o).parents
-    if only <= #parents then
-      if includeRev then dest[#dest + 1] = point(o, notMode, false, base) end
-      for k, p in ipairs(parents) do
-        if only == 0 or k == only then
-          dest[#dest + 1] = point(p, includeParents == notMode, false, base .. "^" .. k)
-        end
-      end
-      return true
-    end
-  end
-
   local uninteresting = notMode
   if #arg > 1 and byte(arg, 1) == 94 then
     uninteresting = not notMode
@@ -620,13 +598,10 @@ M.walkOptions = {
   cli.opt { "--skip", "value", arg = "<n>", help = "leave out the first <n>" },
   cli.opt { "--since|--after", "value", key = "since", arg = "<date>", help = "commits after the date" },
   cli.opt { "--until|--before", "value", key = "until", arg = "<date>", help = "commits before the date" },
-  cli.opt { "--no-walk", "optValue", arg = "[=unsorted]", help = "the named commits only, no ancestry" },
-  cli.opt { "--do-walk" },
-  cli.opt { "--parents", help = "print each commit's parents too" },
 }
 
 ---One occurrence from a parse against `walkOptions`, by key; false when the
----command should take it (`--parents` is both).
+---command should take it.
 ---@param w RevWalk
 ---@param ri RevInput
 ---@param k string
@@ -647,14 +622,6 @@ function M.applyWalkOpt(w, ri, k, v)
   elseif k == "skip" then ri.skip = cli.intArg(v)
   elseif k == "since" then w.maxAge = M.parseTimestamp(v)
   elseif k == "until" then w.minAge = M.parseTimestamp(v)
-  elseif k == "no-walk" then
-    w.noWalk = true
-    w.noWalkSorted = v ~= "unsorted"
-  elseif k == "do-walk" then w.noWalk = false
-  elseif k == "parents" then
-    -- Both sides want it: the walk rewrites parents, the command prints them.
-    w.rewriteParents = true
-    return false
   else return false end
   return true
 end

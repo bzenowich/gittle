@@ -15,18 +15,15 @@
 ## | `diff --cached [<commit>]` | a tree (HEAD by default) | the index |
 ## | `diff <commit>` | a tree | the working tree |
 ## | `diff <a> <b>` | a tree | a tree |
-## | `diff --no-index <p1> <p2>` | a file | a file |
 ##
 ## So each side is a sorted list of `(path, mode, oid)` and the pairing is one
 ## merge join, written once (R7).  The one asymmetry is the working tree,
 ## which has no object IDs of its own: an entry whose `stat` still matches the
 ## index borrows the index's, and one that does not is hashed.
 ##
-## **git records the null OID for a working-tree side** in `--raw`, even
-## though `-p` prints the real hash on the `index` line one moment later.  That
-## is not an inconsistency to tidy away: `--raw` reports what the *index* knows,
-## and a file that has been edited since it was staged genuinely has no
-## recorded name.  Both behaviors are reproduced.
+## A working-tree file's hash is computed only when something prints it --
+## the `index` line of a patch -- and not at all for `--stat` or the name
+## formats.
 ##
 ## ## What is deliberately not here
 ##
@@ -46,9 +43,11 @@
 ## them occurs once in the two tool-call logs of docs/minimize.md §2.2, and
 ## each cost a branch inside the format writers rather than a line of table.
 ## What is left is what those logs actually ask for -- the patch, `--stat`,
-## `--numstat`, `--raw`, the name formats, `-z`, `-U<n>`, `-S`,
-## `--diff-filter`, `--abbrev`, and the two whitespace modes anyone used
-## (`-w` and `--ignore-cr-at-eol`).  Every cut name refuses by name below; a
+## `--numstat`, the name formats, `-U<n>`, `-S`, `--diff-filter`,
+## `--abbrev`, and the two whitespace modes anyone used (`-w` and
+## `--ignore-cr-at-eol`).  The third pass (docs/minimize-3.md) took `--raw`,
+## `-z` and `diff --no-index` as well: nothing in the recorded sessions needed
+## what `--name-status`, a newline and `diff -u` do not already give.  Every cut name refuses by name below; a
 ## silently-ignored `-w` would print a *different diff* and say nothing.
 ##
 ## `--color` was cut in the same pass and restored later: it costs nothing in
@@ -56,19 +55,18 @@
 ## above -- a human rereading a patch on a terminal is worth the five escape
 ## constants below.
 
-import std/[os, strutils, algorithm, unicode]
+import std/[strutils, algorithm, unicode]
 import cli, color, diff, index, objects, oid, pathspec, repository, trees, util
 
 type
   DiffFormat* = enum
-    dfPatch, dfRaw, dfStat, dfNumstat, dfNameOnly, dfNameStatus, dfNone
+    dfPatch, dfStat, dfNumstat, dfNameOnly, dfNameStatus, dfNone
 
   DiffOpts* = object
     formats*: set[DiffFormat]  ## several may be asked for at once
     ctxLen*: int
     ws*: WsMode
     abbrev*: int
-    nulTerminate*: bool        ## `-z`
     filter*: string            ## `--diff-filter=`, upper-case letters kept
     pickaxe*: string           ## `-S`
     color*: bool
@@ -80,16 +78,11 @@ type
     ## One path, before and after.  A mode of zero means the path is absent on
     ## that side, which is how creation and deletion are represented.
     path*: string
-    oldPath*: string           ## only `--no-index` names the two sides apart
     oldMode*, newMode*: uint32
     oldOid*, newOid*: Oid
     oldValid*, newValid*: bool ## is the recorded OID the real content hash?
-    oldFromWork*, newFromWork*: bool  ## read that side from a file, not an object
+    newFromWork*: bool         ## read the new side from a file, not an object
     unmerged*: bool            ## the index holds stages here, not one entry
-
-func oldName(p: DiffPair): string =
-  ## The path on the old side: only `--no-index` names the two apart.
-  if p.oldPath.len > 0: p.oldPath else: p.path
 
 func defaultDiffOpts*(): DiffOpts =
   ## The options with nothing given: three lines of context, exact
@@ -106,7 +99,7 @@ func defaultDiffOpts*(): DiffOpts =
 
 func status*(p: DiffPair): char =
   ## (An unmerged path is `U` whatever its two sides look like.)
-  ## The letter `--raw` and `--name-status` print.  `T` is a type change --
+  ## The letter `--name-status` prints.  `T` is a type change --
   ## a regular file replaced by a symlink or a gitlink -- and it matters
   ## because a patch renders it as a deletion *and* a creation rather than as
   ## a modification.
@@ -129,12 +122,10 @@ const diffOptions* = [
   ## `applyDiffOpts`.
   opt("-p|-u|--patch", help = "the patch (the default)"),
   opt("-s|--no-patch", help = "no patch; cancels every format given before it"),
-  opt("--raw", help = "the raw format"),
   opt("--stat", okOptValue, arg = "[=<width>]", help = "the diffstat"),
   opt("--numstat", help = "added and deleted line counts per file"),
   opt("--name-only", help = "changed paths"),
   opt("--name-status", help = "changed paths with their status letter"),
-  opt("-z", help = "NUL after each path"),
   opt("--exit-code", help = "exit 1 when there were differences"),
   opt("--quiet", help = "no output; implies --exit-code"),
   opt("-w|--ignore-all-space", help = "ignore whitespace entirely"),
@@ -157,7 +148,7 @@ const diffOptions* = [
   # And this one was never implemented at all.  `--no-renames` is in it because
   # gittle never detects renames: accepting the flag would imply that the other
   # setting exists.
-  opt("-M|--find-renames|-C|--find-copies|--find-copies-harder|-B|--break-rewrites|-D|--irreversible-delete|--diff-algorithm|--minimal|--patience|--histogram|--anchored|--indent-heuristic|--no-indent-heuristic|-c|--cc|--dd|--diff-merges|--remerge-diff|--combined-all-paths|--word-diff|--color-words|--word-diff-regex|--color-moved|--dirstat|-X|--cumulative|--compact-summary|--summary|--binary|--check|--ws-error-highlight|--ignore-blank-lines|-I|--ignore-matching-lines|--function-context|-W|--inter-hunk-context|--src-prefix|--dst-prefix|--default-prefix|--relative|--no-relative|--textconv|--no-textconv|--ext-diff|--no-ext-diff|--submodule|--ignore-submodules|-G|--pickaxe-regex|--pickaxe-all|--find-object|-O|--skip-to|--rotate-to|--output|--line-prefix|--ita-invisible-in-index|--no-renames|--rename-empty|-t|--patch-with-raw|--patch-with-stat|--no-stat",
+  opt("-M|--find-renames|-C|--find-copies|--find-copies-harder|-B|--break-rewrites|-D|--irreversible-delete|--diff-algorithm|--minimal|--patience|--histogram|--anchored|--indent-heuristic|--no-indent-heuristic|-c|--cc|--dd|--diff-merges|--remerge-diff|--combined-all-paths|--word-diff|--color-words|--word-diff-regex|--color-moved|--dirstat|-X|--cumulative|--compact-summary|--summary|--binary|--check|--ws-error-highlight|--ignore-blank-lines|-I|--ignore-matching-lines|--function-context|-W|--inter-hunk-context|--src-prefix|--dst-prefix|--default-prefix|--relative|--no-relative|--textconv|--no-textconv|--ext-diff|--no-ext-diff|--submodule|--ignore-submodules|-G|--pickaxe-regex|--pickaxe-all|--find-object|-O|--skip-to|--rotate-to|--output|--line-prefix|--ita-invisible-in-index|--no-renames|--rename-empty|-t|--patch-with-raw|--patch-with-stat|--no-stat|--raw|-z",
       okRefused, help = "docs/03"),
 ]
 
@@ -181,7 +172,6 @@ proc applyDiffOpts*(p: Opts, o: var DiffOpts) =
     case k
     of "patch": (o.formats.excl dfNone; o.formats.incl dfPatch)
     of "no-patch": o.formats = {dfNone}
-    of "raw": o.formats.incl dfRaw
     of "stat":
       o.formats.incl dfStat
       # `--stat=<width>[,<name-width>[,<count>]]`; only the total width is in
@@ -194,7 +184,6 @@ proc applyDiffOpts*(p: Opts, o: var DiffOpts) =
     of "numstat": o.formats.incl dfNumstat
     of "name-only": o.formats.incl dfNameOnly
     of "name-status": o.formats.incl dfNameStatus
-    of "z": o.nulTerminate = true
     of "exit-code": o.exitCode = true
     of "quiet":
       o.quiet = true
@@ -346,10 +335,8 @@ proc pairsTreeWork*(repo: Repository, tree: Oid, idx: Index,
 # ---------------------------------------------------------------------------
 
 proc fileText(repo: Repository, path: string): string =
-  ## A working-tree file, or `--no-index`'s named one.  Absolute paths pass
-  ## through `workTreePath` unchanged, which is what `--no-index` relies on.
-  let full = if isAbsolute(path) or repo == nil: path
-             else: repo.workTreePath(path)
+  ## A working-tree file.
+  let full = repo.workTreePath(path)
   let (ok, st) = statPath(full)
   if not ok: return ""
   readWorkingFile(full, st)
@@ -357,7 +344,6 @@ proc fileText(repo: Repository, path: string): string =
 proc oldText(repo: Repository, p: DiffPair): string =
   ## The old side's content: nothing, a file, or a blob.
   if p.oldMode == 0: ""
-  elif p.oldFromWork: repo.fileText(p.oldName)
   else: repo.readObject(p.oldOid).data
 
 proc newText(repo: Repository, p: DiffPair): string =
@@ -368,7 +354,7 @@ proc newText(repo: Repository, p: DiffPair): string =
 
 proc fillOid(repo: Repository, p: var DiffPair) =
   ## A working-tree file has no recorded object ID until someone needs one.
-  ## `-p` does, for the `index` line; `--raw` deliberately does not.
+  ## `-p` does, for the `index` line; `--stat` and the name formats do not.
   if p.newMode != 0 and not p.newValid:
     p.newOid = hashObject(otBlob, repo.newText(p))
     p.newValid = true
@@ -426,27 +412,16 @@ proc applyFilters(repo: Repository, pairs: seq[DiffPair],
 # Output
 # ---------------------------------------------------------------------------
 
-proc quoteTwo(prefix, path0: string): string =
+proc quoteTwo(prefix, path: string): string =
   ## `a/` and the path quoted as one string when either needs it, which is why
   ## an awkward path appears as `diff --git "a/odd name" "b/odd name"` rather
   ## than as `a/"odd name"` (`quote.c:quote_two_c_style`).
-  ##
-  ## A leading `/` is dropped first, which only ever happens under
-  ## `--no-index` with an absolute path: git writes `a/tmp/x`, not `a//tmp/x`
-  ## (`diff.c:builtin_diff`, the `name_a + (*name_a == '/')`).
-  let path = if path0.len > 0 and path0[0] == '/': path0[1 .. ^1] else: path0
   if needsQuote(prefix) or needsQuote(path):
     "\"" & quoteBody(prefix) & quoteBody(path) & "\""
   else:
     prefix & path
 
 proc abbrevOf(repo: Repository, o: DiffOpts, id: Oid, valid: bool): string =
-  ## Outside a repository -- which is where `--no-index` runs -- there is
-  ## nothing to check an abbreviation against, so git truncates to seven
-  ## digits and hopes (`diff.c:diff_abbrev_oid`).
-  if repo == nil:
-    let n = if o.abbrev > 0: o.abbrev else: fallbackAbbrev
-    return (if valid and not id.isNull: ($id)[0 ..< n] else: repeat('0', n))
   let n = if o.abbrev > 0: o.abbrev else: repo.autoAbbrev
   if not valid or id.isNull: repeat('0', clamp(n, minAbbrev, OidHexLen))
   else: repo.uniqueAbbrev(id, n)
@@ -471,7 +446,7 @@ proc writePatch(repo: Repository, p0: DiffPair, o: DiffOpts, out0: var string) =
     ## One header line, coloured when colour is on.
     if o.color: out0.add cBold & s & cReset & "\n" else: out0.add s & "\n"
 
-  meta "diff --git " & quoteTwo(aPre, p.oldName) & " " & quoteTwo(bPre, p.path)
+  meta "diff --git " & quoteTwo(aPre, p.path) & " " & quoteTwo(bPre, p.path)
 
   if p.oldMode != 0 and p.newMode != 0 and p.oldMode != p.newMode:
     meta "old mode " & formatMode(p.oldMode)
@@ -496,7 +471,7 @@ proc writePatch(repo: Repository, p0: DiffPair, o: DiffOpts, out0: var string) =
 
   if isBinary(a) or isBinary(b):
     # git names the two sides the way it named them above, `/dev/null` and all.
-    let an = if p.oldMode == 0: "/dev/null" else: quoteTwo(aPre, p.oldName)
+    let an = if p.oldMode == 0: "/dev/null" else: quoteTwo(aPre, p.path)
     let bn = if p.newMode == 0: "/dev/null" else: quoteTwo(bPre, p.path)
     out0.add "Binary files " & an & " and " & bn & " differ\n"
     return
@@ -504,7 +479,7 @@ proc writePatch(repo: Repository, p0: DiffPair, o: DiffOpts, out0: var string) =
   let d = diffText(a, b, o.ctxLen, o.ws)
   if d.hunks.len == 0: return      # an empty creation: header only, no body
 
-  meta "--- " & (if p.oldMode == 0: "/dev/null" else: quoteTwo(aPre, p.oldName))
+  meta "--- " & (if p.oldMode == 0: "/dev/null" else: quoteTwo(aPre, p.path))
   meta "+++ " & (if p.newMode == 0: "/dev/null" else: quoteTwo(bPre, p.path))
 
   for h in d.hunks:
@@ -549,15 +524,15 @@ proc splitTypeChange(pairs: seq[DiffPair]): seq[DiffPair] =
   ## git does this for the *patch* format only: a symlink that became a
   ## regular file has no meaningful line-by-line relationship to its target,
   ## so the two halves are printed as separate files with the same name.
-  ## `--raw`, `--stat` and `--name-status` keep the single `T` record.
+  ## `--stat` and `--name-status` keep the single `T` record.
   for p in pairs:
     if p.status != 'T':
       result.add p
     else:
-      result.add DiffPair(path: p.path, oldPath: p.oldPath,
+      result.add DiffPair(path: p.path,
                           oldMode: p.oldMode, oldOid: p.oldOid,
-                          oldValid: p.oldValid, oldFromWork: p.oldFromWork)
-      result.add DiffPair(path: p.path, oldPath: p.oldPath,
+                          oldValid: p.oldValid)
+      result.add DiffPair(path: p.path,
                           newMode: p.newMode, newOid: p.newOid,
                           newValid: p.newValid, newFromWork: p.newFromWork)
 
@@ -651,21 +626,9 @@ proc writeStat(repo: Repository, pairs: seq[DiffPair], o: DiffOpts,
   out0.add summaryLine(rows.len, totalAdd, totalDel)
 
 func pathField(o: DiffOpts, path: string): string =
-  ## How a path is written in a record: quoted and newline-terminated, or
-  ## verbatim and NUL-terminated.  `-z` exists precisely so that no quoting is
-  ## needed, so the two always travel together.
-  if o.nulTerminate: path & "\0" else: quotePath(path) & "\n"
-
-proc writeRaw(repo: Repository, p: DiffPair, o: DiffOpts, out0: var string) =
-  ## `:<oldmode> <newmode> <oldsha> <newsha> <status><TAB><path>`
-  ## (`diff-format.adoc`).  The object ID of a working-tree side is all zeroes
-  ## -- see the module header.
-  out0.add ":" & formatMode(p.oldMode) & " " & formatMode(p.newMode) & " " &
-           repo.abbrevOf(o, p.oldOid, p.oldValid and p.oldMode != 0) & " " &
-           repo.abbrevOf(o, p.newOid, p.newValid and p.newMode != 0) & " " &
-           p.status
-  out0.add (if o.nulTerminate: "\0" else: "\t")
-  out0.add pathField(o, p.path)
+  ## How a path ends a record: quoted, then a newline.  (`-z`, which wrote it
+  ## verbatim with a NUL, was cut in docs/minimize-3.md.)
+  quotePath(path) & "\n"
 
 proc writeNumstat(repo: Repository, p: DiffPair, o: DiffOpts, out0: var string) =
   ## `--numstat`: added, deleted, path -- `-` for binary, `0 0` for unmerged.
@@ -685,8 +648,7 @@ proc writeNames(p: DiffPair, o: DiffOpts, withStatus: bool, out0: var string) =
   ## `--name-only` and `--name-status`: the path, with its letter first
   ## for the latter.
   if withStatus:
-    out0.add p.status
-    out0.add (if o.nulTerminate: "\0" else: "\t")
+    out0.add p.status & "\t"
   out0.add pathField(o, p.path)
 
 proc shortstat(repo: Repository, pairs: seq[DiffPair], o: DiffOpts): string =
@@ -740,8 +702,6 @@ proc renderDiff*(repo: Repository, pairs0: seq[DiffPair], o: DiffOpts):
     result.text = out0
     return
 
-  if dfRaw in o.formats:
-    for p in pairs: repo.writeRaw(p, o, out0)
   if dfNumstat in o.formats:
     for p in pairs: repo.writeNumstat(p, o, out0)
   if dfStat in o.formats:

@@ -14,7 +14,7 @@
 --
 -- Magic implemented: `literal`, `glob`, `icase`, `top`, `exclude`.  An unknown
 -- word is refused rather than ignored -- silently matching more than was
--- asked for is how a `clean` deletes the wrong thing.
+-- asked for is how an `rm` deletes the wrong thing.
 --
 -- **Exclusion is a filter, not a pattern**: `:!pat` removes what other items
 -- matched, so a pathspec of nothing but exclusions matches everything else.
@@ -63,13 +63,6 @@ local function applyPrefix(pattern, prefix, top)
   if result == "." then result = "" end
   return result
 end
-
----A plain path name, as typed in the directory `prefix`, made root-relative
----(`mv`, `rm`, `check-ignore` name files outright; git's `prefix_path`).
----@param p string
----@param prefix string
----@return string
-function M.inPrefix(p, prefix) return applyPrefix(p, prefix, false) end
 
 ---One pathspec into its parts: the magic, the prefix-relative path, and the
 ---length of the literal prefix a directory walk prunes on.

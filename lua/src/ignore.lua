@@ -1,7 +1,6 @@
 -- `.gitignore`: deciding whether an untracked path should be seen at all.
 --
--- Five commands' engine (`add`, `status`, `clean`, `ls-files`,
--- `check-ignore`).  The matching is glob.lua; this is the adapter that adds
+-- Three commands' engine (`add`, `status`, `ls-files`).  The matching is glob.lua; this is the adapter that adds
 -- what git's `dir.c` adds: negation, anchoring, the basename rule, and the
 -- precedence between files.
 --
@@ -20,14 +19,13 @@
 --
 -- **The trap**: a file whose parent directory is excluded cannot be
 -- re-included -- git never descends into an excluded directory.  A walk gets
--- that by pruning; for a path handed over directly, `decide` tests every
+-- that by pruning; for a path handed over directly, `isIgnored` tests every
 -- ancestor top down first.
 --
--- `clean -x` means "there are no ignore files": `newEmptyIgnore`.
---
--- Lua shapes: an `Ignore` is a table; a `nil` Ignore excludes nothing.
--- `decide` returns a `Decision` table -- when nothing matched it is a shared
--- read-only `{found = false, ignored = false, ...}`, so do not mutate one.
+-- Lua shapes: an `Ignore` is a table; a `nil` Ignore excludes nothing.  A
+-- `Decision` is one of three shared read-only tables, so matching allocates
+-- nothing.  (`check-ignore -v` wanted the deciding line and where it was
+-- written; that command was cut in docs/minimize-3.md.)
 
 local util, str, pathm = require "util", require "str", require "path"
 local sub, byte, find = string.sub, string.byte, string.find
@@ -37,32 +35,29 @@ local M = {}
 
 ---@class IgnorePattern
 ---@field pat string       `!`, a trailing `/` and an anchoring `/` already gone
----@field raw string       the line as written, which `check-ignore -v` prints
 ---@field negated boolean
 ---@field mustBeDir boolean
 ---@field noDir boolean    no `/` in it: matches a basename at any depth
----@field lineNo integer
 
 ---@class PatternList
 ---@field base string      root-relative directory, "" or ending in `/`
----@field src string       the file it was read from, as `check-ignore -v` names it
 ---@field patterns IgnorePattern[]
 
 ---@class Ignore
 ---@field workTree string
----@field noFiles boolean            `clean -x`: consult no pattern file at all
 ---@field fileLists PatternList[]    excludesFile, then info/exclude
 ---@field dirLists table<string, PatternList>
 
 ---@class Decision
 ---@field found boolean     did any pattern match?
 ---@field ignored boolean   ... and was it not a `!`?
----@field src string        the pattern file
----@field lineNo integer    1-based, counting every line including blanks
----@field text string       as written, `!` and trailing `/` included
 
 ---@type Decision
-local notFound = { found = false, ignored = false, src = "", lineNo = 0, text = "" }
+local notFound = { found = false, ignored = false }
+---@type Decision
+local hitIgnored = { found = true, ignored = true }
+---@type Decision
+local hitNegated = { found = true, ignored = false }
 
 local PATHNAME = { pathname = true }
 
@@ -91,7 +86,7 @@ end
 ---(so `/sub` is anchored).
 ---@return IgnorePattern
 local function parsePattern(raw)
-  local p = { raw = raw, negated = false, mustBeDir = false, lineNo = 0 }
+  local p = { negated = false, mustBeDir = false }
   local s = raw
   if byte(s, 1) == 33 then p.negated = true; s = sub(s, 2) end
   if byte(s, -1) == 47 then p.mustBeDir = true; s = sub(s, 1, -2) end
@@ -101,21 +96,17 @@ local function parsePattern(raw)
   return p
 end
 
----Every pattern in one file, with its base directory and reporting name.
+---Every pattern in one file, with the directory it is relative to.
 ---@return PatternList
-local function readPatternList(file, base, src)
-  local pl = { base = base, src = src, patterns = {} }
-  local lineNo = 0
+local function readPatternList(file, base)
+  local pl = { base = base, patterns = {} }
   for _, rawLine in ipairs(str.split(util.readIfExists(file), "\n")) do
-    lineNo = lineNo + 1
     local line = rawLine
     if byte(line, -1) == 13 then line = sub(line, 1, -2) end
     if #line > 0 and byte(line, 1) ~= 35 then
       line = trimTrailingSpaces(line)
       if #line > 0 then
-        local p = parsePattern(line)
-        p.lineNo = lineNo
-        pl.patterns[#pl.patterns + 1] = p
+        pl.patterns[#pl.patterns + 1] = parsePattern(line)
       end
     end
   end
@@ -140,10 +131,7 @@ local function lastMatchIn(pl, p, isDir)
     elseif #p > nb and sub(p, 1, nb) == plBase then
       hit = globMatch(pt.pat, sub(p, nb + 1), PATHNAME)
     else hit = false end
-    if hit then
-      return { found = true, ignored = not pt.negated, src = pl.src,
-               lineNo = pt.lineNo, text = pt.raw }
-    end
+    if hit then return pt.negated and hitNegated or hitIgnored end
   end
   return notFound
 end
@@ -153,7 +141,7 @@ end
 ---@param repo Repository
 ---@return Ignore
 function M.newIgnore(repo)
-  local ig = { workTree = repo.workTree, noFiles = false, fileLists = {}, dirLists = {} }
+  local ig = { workTree = repo.workTree, fileLists = {}, dirLists = {} }
   local config = require "config"
   local excludesFile = config.get(repo.cfg, "core.excludesFile")
   local home = os.getenv("HOME") or ""
@@ -163,23 +151,10 @@ function M.newIgnore(repo)
   elseif str.startsWith(excludesFile, "~/") then
     excludesFile = pathm.join(home, sub(excludesFile, 3))
   end
-  -- `check-ignore -v` names info/exclude as seen from the top of the tree.
-  local info = pathm.join(pathm.join(repo.commonDir, "info"), "exclude")
-  local infoName = info
-  if #repo.workTree > 0 and str.startsWith(infoName, repo.workTree .. "/") then
-    infoName = sub(infoName, #repo.workTree + 2)
-  end
   -- Scanned in reverse, so info/exclude is consulted before the global file.
-  ig.fileLists[1] = readPatternList(excludesFile, "", excludesFile)
-  ig.fileLists[2] = readPatternList(info, "", infoName)
+  ig.fileLists[1] = readPatternList(excludesFile, "")
+  ig.fileLists[2] = readPatternList(pathm.join(pathm.join(repo.commonDir, "info"), "exclude"), "")
   return ig
-end
-
----An engine with no files behind it: `clean -x`.
----@param repo Repository
----@return Ignore
-function M.newEmptyIgnore(repo)
-  return { workTree = repo.workTree, noFiles = true, fileLists = {}, dirLists = {} }
 end
 
 ---The `.gitignore` in `dir` (root-relative, "" or ending in `/`), cached.
@@ -188,19 +163,15 @@ end
 local function listFor(ig, dir)
   local pl = ig.dirLists[dir]
   if pl then return pl end
-  if ig.noFiles then
-    pl = { base = dir, src = "", patterns = {} }
-  else
-    pl = readPatternList(pathm.join(ig.workTree, dir .. ".gitignore"), dir,
-                         dir .. ".gitignore")
-  end
+  pl = readPatternList(pathm.join(ig.workTree, dir .. ".gitignore"), dir)
   ig.dirLists[dir] = pl
   return pl
 end
 
 ---What the rules say about this path on its own: deepest `.gitignore` first,
 ---then the whole-repository lists in reverse.  The first list with any
----opinion wins outright.
+---opinion wins outright.  git has one list above all of these, `clean -e`,
+---and gittle has no caller for it: `clean` itself was cut (docs/minimize-3.md).
 ---@param ig Ignore?
 ---@return Decision
 local function lastMatch(ig, p, isDir)
@@ -221,33 +192,23 @@ local function lastMatch(ig, p, isDir)
   return notFound
 end
 
----Which pattern settles this path, ancestors included?  Top down: an excluded
----ancestor settles everything beneath it; a `!` on an ancestor says nothing
----about its contents (`dir.c:prep_exclude`).
----@param ig Ignore?
----@param p string
----@param isDir boolean
----@return Decision
-function M.decide(ig, p, isDir)
-  local at = 1
-  while true do
-    local slash = find(p, "/", at, true)
-    if not slash then break end
-    local d = lastMatch(ig, sub(p, 1, slash - 1), true)
-    if d.ignored then return d end
-    at = slash + 1
-  end
-  return lastMatch(ig, p, isDir)
-end
-
----Is the path ignored?
+---Is the path ignored, ancestors included?  Top down: an excluded ancestor
+---settles everything beneath it; a `!` on an ancestor says nothing about its
+---contents (`dir.c:prep_exclude`).
 ---@param ig Ignore?
 ---@param p string
 ---@param isDir boolean
 ---@return boolean
 function M.isIgnored(ig, p, isDir)
   if ig == nil then return false end
-  return M.decide(ig, p, isDir).ignored
+  local at = 1
+  while true do
+    local slash = find(p, "/", at, true)
+    if not slash then break end
+    if lastMatch(ig, sub(p, 1, slash - 1), true).ignored then return true end
+    at = slash + 1
+  end
+  return lastMatch(ig, p, isDir).ignored
 end
 
 return M

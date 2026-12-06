@@ -1,8 +1,10 @@
 -- `commit` -- record the staged content as a new commit.
 --
 -- In scope (docs/06): `<pathspec>...`, `-a`, `-m`, `-F`, `-e`/`--no-edit`,
--- `-s`, `--author`, `--date`, `--amend`, `--allow-empty`,
--- `--allow-empty-message`, `-n`, `-q`, `--`.
+-- `--author`, `--date`, `--amend`, `--allow-empty`,
+-- `--allow-empty-message`, `-n`, `-q`, `--`.  `-s`/`--signoff` went in the
+-- third minimisation pass (docs/minimize-3.md): no use in the recorded
+-- sessions, and the trailer can be written into the message.
 --
 -- The order of operations: (1) `pre-commit`, before a message exists, so a
 -- hook that rejects the content never makes the user write one; (2) the
@@ -96,16 +98,12 @@ end
 ---Sources in order: `-m`/`-F`, `MERGE_MSG` of an operation in progress, the
 ---amended commit.  Returns the *file*.
 ---@return string
-local function prepareMessage(repo, messages, op, amended, signoff, useEditor)
+local function prepareMessage(repo, messages, op, amended, useEditor)
   local msg = commitobj.joinMessages(messages)
   -- A source that is *given* wins even when empty: `-m ""` on an amend is an
   -- empty message (`builtin/commit.c:prepare_to_commit` tests `have_option_m`).
   if #messages == 0 and op ~= "none" then msg = sequencer.readState(repo, "MERGE_MSG") end
   if #messages == 0 and #msg == 0 then msg = amended end
-  if signoff then
-    msg = commitobj.appendSignoff(commitobj.cleanupMessage(msg, false),
-                                  ident.getIdent(repo.cfg, "COMMITTER"))
-  end
   local file = pathm.join(repo.gitDir, "COMMIT_EDITMSG")
   sys.writeFile(file, msg .. (useEditor and editTemplate or ""))
   if useEditor then hooks.launchEditor(repo.cfg, file) end
@@ -113,7 +111,7 @@ local function prepareMessage(repo, messages, op, amended, signoff, useEditor)
 end
 
 local synopsis = "[-a] [-m <msg>] [-F <file>] [--amend] [--author=<author>] [--date=<date>]\n" ..
-  "[-s] [-q] [--allow-empty] [--allow-empty-message] [--no-verify] [-e|--no-edit] [--] [<pathspec>…]"
+  "[-q] [--allow-empty] [--allow-empty-message] [--no-verify] [-e|--no-edit] [--] [<pathspec>…]"
 local options = {
   cli.opt { "-a|--all", help = "stage every tracked change first" },
   cli.opt { "-m|--message", "value", arg = "<msg>", help = "the message; repeatable, paragraphs joined" },
@@ -121,15 +119,15 @@ local options = {
   cli.opt { "--amend", help = "replace the tip commit" },
   cli.opt { "--allow-empty", help = "record a commit with no change" },
   cli.opt { "--allow-empty-message", help = "record a commit whose message is empty" },
-  cli.opt { "-s|--signoff", help = "add a Signed-off-by trailer" },
   cli.opt { "-q|--quiet", help = "print no summary" },
   cli.opt { "-n|--no-verify", help = "skip the pre-commit and commit-msg hooks" },
   cli.opt { "-e|--edit", help = "open the editor even when a message was given" },
   cli.opt { "--no-edit", help = "never open the editor" },
   cli.opt { "--author", "value", arg = "<author>", help = "override the author, `A U Thor <a@b>`" },
   cli.opt { "--date", "value", arg = "<date>", help = "override the author date" },
-  cli.opt { "--verify|--no-signoff", "refused",
-            help = "nothing to negate: the hooks run and no trailer is added unless -n or -s says so" },
+  cli.opt { "--verify", "refused", help = "nothing to negate: the hooks run unless -n says so" },
+  cli.opt { "-s|--signoff|--no-signoff", "refused",
+            help = "docs/minimize-3.md: write the trailer into the message" },
   cli.opt { "-p|--patch|-i|--include|-o|--only|-v|--verbose|--dry-run|--short|--porcelain|" ..
             "-C|--reuse-message|--fixup|--squash|--cleanup|--reset-author", "refused", help = "docs/06" },
 }
@@ -242,7 +240,7 @@ function M.cmdCommit(c, argv)
     -- 2. the message.
     local useEditor = (#messages == 0 and not o:has("no-edit")) or o:has("edit")
     local msgFile = prepareMessage(repo, messages, op, oldCommit and oldCommit.message or "",
-                                   o:has("signoff"), useEditor)
+                                   useEditor)
 
     -- 3. commit-msg, which may rewrite the file.
     if not noVerify then

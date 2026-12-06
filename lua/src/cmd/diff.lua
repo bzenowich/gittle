@@ -10,7 +10,6 @@
 -- | `--cached <commit>` | that commit's tree | the index |
 -- | `<commit>` | that commit's tree | the working tree |
 -- | `<commit> <commit>` | the first tree | the second |
--- | `--no-index <a> <b>` | a file | a file |
 --
 -- A leading argument that names an object is a revision and anything after
 -- it a path, as in `log`; `--` settles it.
@@ -24,22 +23,11 @@ local M = {}
 
 local failIf = util.failIf
 
----Two plain files, both read from the filesystem; the names are kept apart
----because `diff --no-index x y` says `diff --git a/x b/y`.
----@return DiffPair
-local function noIndexPair(a, b)
-  local aSt, bSt = index.statPath(a), index.statPath(b)
-  failIf(not aSt, "cannot read '" .. a .. "'")
-  failIf(not bSt, "cannot read '" .. b .. "'")
-  return diffcore.newDiffPair { oldPath = a, path = b,
-                                oldMode = index.modeForFile(aSt), newMode = index.modeForFile(bSt),
-                                oldFromWork = true, newFromWork = true }
-end
-
-local synopsis = "[<options>] [<commit>] [<commit>] [--] [<path>…]\n--no-index [<options>] <path> <path>"
+local synopsis = "[<options>] [<commit>] [<commit>] [--] [<path>…]"
 local options = {
   cli.opt { "--cached|--staged", help = "the index against a commit (HEAD by default)" },
-  cli.opt { "--no-index", help = "two files, outside any repository" },
+  -- Two files outside the index are `diff -u a b`; cut in docs/minimize-3.md.
+  cli.opt { "--no-index", "refused", help = "docs/minimize-3.md" },
 }
 
 ---`resolveTree`, or nil when the argument is not one.  A *refusal* is
@@ -63,20 +51,12 @@ function M.cmdDiff(c, args)
   o.color = color.isTty()   -- `color.ui=auto`; `--color`/`--no-color` override
   diffcore.applyDiffOpts(p, o)
   local cached = p:has("cached")
-  local noIndex = p:has("no-index")
   local seenDashDash = p.dashDash
   -- Before `--` a word is a revision; after it, a path.
   local revs, specs = p:splitArgs()
   if next(o.formats) == nil then o.formats = { patch = true } end
   diffcore.checkDiffOpts(o)
 
-  if noIndex then
-    failIf(#revs ~= 2, "--no-index needs exactly two paths")
-    local text, changed = diffcore.renderDiff(nil, { noIndexPair(revs[1], revs[2]) }, o)
-    io.stdout:write(text)
-    -- `--no-index` is `diff(1)`: its status always reports a difference.
-    return changed and 1 or 0
-  end
 
   local repo = cli.repo(c)
 

@@ -12,10 +12,12 @@ Nim build `-d:release`, git 2.98.0-rc0 built from the reference tree.
 
 | build | passed | failed |
 |---|---|---|
-| Nim (`build/gittle`) | 190 | 0 |
-| LuaJIT (`lua/gittle`) | 190 | 0 |
+| Nim (`build/gittle`) | 172 | 0 |
+| LuaJIT (`lua/gittle`) | 172 | 0 |
 
-The two reports are identical line for line. The first measurement was 178
+The two reports are identical line for line. That is after the third
+minimisation pass (docs/minimize-3.md), whose cut commands took their checks
+with them; before it both builds passed 190. The first measurement was 178
 passed and 2 failed on both builds. Both failures were `--parents` under a
 pathspec, and the twelve new checks come from the bug-fix round below.
 
@@ -66,18 +68,23 @@ result on every line.
 
 | outcome | runs |
 |---|---|
-| same exit status, output and state | 4,311 (68%) |
-| both fail: the fixture lacks something the command needs | 1,272 |
+| same exit status, output and state | 4,325 (68%) |
+| both fail: the fixture lacks something the command needs | 1,275 |
 | gittle refuses a command or option it does not have | 275 |
-| output differs | 145 |
-| state differs (almost all git's auto-gc or absolute paths) | 338 |
+| output differs | 137 |
+| state differs (almost all git's auto-gc or absolute paths) | 332 |
 | gittle fails where git succeeds | 16 |
-| gittle accepts what git rejects | 10 |
+| gittle accepts what git rejects | 7 |
 
 Most refusals are scope cuts: `submodule`, `describe`, `archive`, `apply`,
 `tag --contains`, `log --graph` and `grep -A`. The largest everyday gap is
 regular expressions: 93 of the 143 `grep` and `log --grep` runs use basic
 regex syntax (`\|`, a literal `(`), and gittle takes extended syntax only.
+`docs/review-12-05.md` has the findings in full.
+This replay predates the third minimisation pass (docs/minimize-3.md), which
+cut `grep` and fifteen other commands and made `log --grep` match fixed
+strings, so a pattern with a regular-expression operator now refuses unless
+`-F` is given.
 
 Beyond the oracle, the porting agents compared the two builds directly on
 roughly 1,500 more cases, every one byte-identical:
@@ -91,7 +98,8 @@ roughly 1,500 more cases, every one byte-identical:
 - clone, fetch, push and gc: 11 scenarios, each with two servers and two clients.
 
 The LuaLS type check (`check.sh`, lua-language-server 3.13.5, `--checklevel=Warning`)
-is clean over all 83 files, before and after the line-count pass below.
+is clean over all 83 files, before and after the line-count pass below, and
+over the 68 left after the third minimisation pass.
 
 ## Lines of code
 
@@ -101,24 +109,27 @@ the VM):
 
 | | engine | commands | total | raw lines |
 |---|---|---|---|---|
-| Nim | 7,344 | 4,292 | **11,636** | 20,510 |
-| LuaJIT | 8,874 | 4,939 | **13,813** | 21,760 |
+| Nim | 6,919 | 2,922 | **9,841** | 17,481 |
+| LuaJIT | 8,414 | 3,297 | **11,711** | 18,671 |
 
-The Lua is 19% longer. Two causes explain all of it:
+That is after the third minimisation pass (docs/minimize-3.md), which cut
+sixteen commands from both trees and left 29; before it the two stood at Nim
+11,636 and Lua 13,813 (below). The Lua is 19% longer, the same ratio as before
+the cut. Two causes explain all of it:
 
-- **2,172 lines are a bare `end`.** Lua closes every block with a keyword; Nim
+- **1,853 lines are a bare `end`.** Lua closes every block with a keyword; Nim
   uses indentation. That is 16% of the Lua total and carries no logic.
-- **497 lines replace Nim's standard library.** `sys.lua` (335) declares and
+- **496 lines replace Nim's standard library.** `sys.lua` (335) declares and
   wraps the libc calls through the FFI: stat, directories, mmap, posix_spawn and
-  pipes. `str.lua` (92) and `path.lua` (70) cover `strutils` and `os`.
+  pipes. `str.lua` (91) and `path.lua` (70) cover `strutils` and `os`.
 
-Without those two, the Lua is 11,144 lines against Nim's 11,636, about 4%
+Without those two, the Lua is 9,362 lines against Nim's 9,841, about 5%
 shorter. Measured in statements, the two languages are about equally dense for
 this program. Per module the ratio runs from 0.69 (`objects`, whose tree
 iterator is shorter as a stateless generic-`for`) to 1.8 (`util`, which
 reimplements pieces of `times` and `strutils`).
 
-On top of the code are 2,153 lines of LuaLS type annotations: the price of type
+On top of the code are 1,916 lines of LuaLS type annotations: the price of type
 checking a dynamically typed language. Nim's types are part of the code it
 counts.
 
@@ -158,7 +169,9 @@ The rest would apply to the Nim tree too; it has not been surveyed for them.
 `tools/bench.sh -n 3` (plus `--heavy` for the clone) on git.git: about 82k
 commits and 425k objects in one 330 MiB pack. Each figure is the best of three
 runs as wall time, and the peak RSS of that run. Both gittles mmap the pack the
-same way.
+same way. The `rev-list`, `ls-tree`, `grep` and `hash-object` rows were measured
+before the third minimisation pass (docs/minimize-3.md) cut those commands;
+they are kept because they still measure the engines underneath.
 
 | workload | git | gittle (Nim) | gittle (LuaJIT) | Lua/Nim time | Lua/Nim RAM |
 |---|---|---|---|---|---|
@@ -170,14 +183,14 @@ same way.
 | `log -n 2000` | 0.03s / 18.0 MiB | 0.15s / 21.8 MiB | 0.28s / 22.7 MiB | 1.87x | 1.04x |
 | `log --format=%H`, all commits | 0.90s / 66.6 MiB | 4.20s / 76.4 MiB | 5.15s / 134.4 MiB | 1.23x | 1.76x |
 | `log -p -n 200` | 0.10s / 42.4 MiB | 1.23s / 52.0 MiB | 2.14s / 78.4 MiB | 1.74x | 1.51x |
-| `rev-list --all` | 0.85s / 67.2 MiB | 4.35s / 80.1 MiB | 5.18s / 138.8 MiB | 1.19x | 1.73x |
-| `rev-list --objects HEAD` | 5.25s / 392.8 MiB | 21.19s / 396.7 MiB | 32.47s / 532.7 MiB | 1.53x | 1.34x |
-| `ls-tree -r HEAD` | 0.00s / 19.4 MiB | 0.00s / 17.6 MiB | 0.02s / 19.4 MiB | ~ | 1.10x |
+| `rev-list --all` (before the cut) | 0.85s / 67.2 MiB | 4.35s / 80.1 MiB | 5.18s / 138.8 MiB | 1.19x | 1.73x |
+| `rev-list --objects HEAD` (before the cut) | 5.25s / 392.8 MiB | 21.19s / 396.7 MiB | 32.47s / 532.7 MiB | 1.53x | 1.34x |
+| `ls-tree -r HEAD` (before the cut) | 0.00s / 19.4 MiB | 0.00s / 17.6 MiB | 0.02s / 19.4 MiB | ~ | 1.10x |
 | `ls-files` | 0.00s / 5.4 MiB | 0.00s / 4.6 MiB | 0.02s / 7.4 MiB | ~ | 1.59x |
 | `status` | 0.01s / 6.9 MiB | 3.17s / 65.0 MiB | 3.70s / 84.7 MiB | 1.17x | 1.30x |
 | `diff --stat v2.40.0 v2.45.0` | 0.46s / 90.3 MiB | 4.38s / 95.7 MiB | 4.37s / 133.9 MiB | 1.00x | 1.40x |
-| `grep -n strbuf_addf` | 0.08s / 9.8 MiB | 0.42s / 56.6 MiB | 0.40s / 59.0 MiB | 0.95x | 1.04x |
-| `hash-object`, 100 MB | 0.35s / 99.5 MiB | 0.77s / 97.6 MiB | 0.24s / 98.5 MiB | **0.31x** | 1.01x |
+| `grep -n strbuf_addf` (before the cut) | 0.08s / 9.8 MiB | 0.42s / 56.6 MiB | 0.40s / 59.0 MiB | 0.95x | 1.04x |
+| `hash-object`, 100 MB (before the cut) | 0.35s / 99.5 MiB | 0.77s / 97.6 MiB | 0.24s / 98.5 MiB | **0.31x** | 1.01x |
 | `clone file://`, full | 32.6s / 518 MiB | 104.3s / 518 MiB | 72.9s / 621 MiB | **0.70x** | 1.20x |
 
 ### Reading the numbers

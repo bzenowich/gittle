@@ -64,7 +64,7 @@ const firstFewBytes = 8000
   ## git looks for a NUL in the first 8000 bytes and calls the content binary
   ## if it finds one (`xdiff-interface.c:buffer_is_binary`).  With no
   ## gitattributes (decision 6) that is the *whole* of binary detection, in
-  ## git as well as here -- which is why `diff` and `grep` can share it.
+  ## git as well as here -- which is why `diff` and `merge` can share it.
 
 func isBinary*(s: string): bool =
   ## git's guess without attributes: a NUL in the first 8000 bytes.
@@ -214,8 +214,9 @@ func octalMode*(mode: uint32): string =
     n = n shr 3
 
 func formatMode*(mode: uint32): string =
-  ## Six octal digits, zero-padded -- how git *displays* a mode, in `ls-tree`
-  ## and `cat-file -p`.  Not what goes in the object.
+  ## Six octal digits, zero-padded -- how git *displays* a mode, in
+  ## `cat-file -p`, `ls-files -s` and a diff's mode lines.  Not what goes in
+  ## the object.
   result = octalMode(mode)
   while result.len < 6: result = "0" & result
 

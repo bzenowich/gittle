@@ -250,31 +250,6 @@ function M.joinMessages(parts)
   return r
 end
 
----`Signed-off-by: Name <email>`, separated from the message by a blank line
----unless the last paragraph is already trailers.
----@param msg string
----@param id Ident
----@return string
-function M.appendSignoff(msg, id)
-  local line = "Signed-off-by: " .. id.name .. " <" .. id.email .. ">"
-  if #msg == 0 then return line .. "\n" end
-  local r = msg
-  if not str.endsWith(r, "\n") then r = r .. "\n" end
-  local lastPara = {}
-  for _, l in ipairs(str.splitLines(str.rstrip(r))) do
-    if str.strip(l) == "" then lastPara = {} else lastPara[#lastPara + 1] = l end
-  end
-  local allTrailers = #lastPara > 0
-  for _, l in ipairs(lastPara) do
-    if l ~= "" then
-      local colon = find(l, ": ", 1, true)
-      if not colon or colon == 1 then allTrailers = false end
-    end
-  end
-  if not allTrailers then r = r .. "\n" end
-  return r .. line .. "\n"
-end
-
 -- ---------------------------------------------------------------------------
 -- Writing
 -- ---------------------------------------------------------------------------

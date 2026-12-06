@@ -249,7 +249,7 @@ proc reportMerge*(res: MergeResult) =
 # Making the commit
 # ---------------------------------------------------------------------------
 
-proc finalMessage*(repo: Repository, msg0: string, useEditor, signoff: bool,
+proc finalMessage*(repo: Repository, msg0: string, useEditor: bool,
                    tmpl = ""): string =
   ## The message a replayed commit will actually carry.
   ##
@@ -257,12 +257,8 @@ proc finalMessage*(repo: Repository, msg0: string, useEditor, signoff: bool,
   ## interface the editor and the `commit-msg` hook share, and going through
   ## it in both cases is what keeps the two paths from diverging.  `tmpl` is
   ## the commented explanation an editor is shown and a `-m` message is not.
-  var msg = msg0
-  if signoff:
-    msg = appendSignoff(cleanupMessage(msg, dropComments = false),
-                        getIdent(repo.cfg, irCommitter))
   let msgFile = repo.gitDir / "COMMIT_EDITMSG"
-  writeFile(msgFile, msg & (if useEditor: tmpl else: ""))
+  writeFile(msgFile, msg0 & (if useEditor: tmpl else: ""))
   if useEditor: launchEditor(repo.cfg, msgFile)
   result = cleanupMessage(readWholeFile(msgFile), dropComments = true)
   failIf(result.len == 0, "Aborting commit due to empty commit message.")

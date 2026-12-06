@@ -1,4 +1,4 @@
--- `status`: what is different, in four output formats.
+-- `status`: what is different, in three output formats.
 --
 -- The computation is two diffs and a walk: **staged** is HEAD's tree against
 -- the index, **unstaged** the index against the working tree, **untracked**
@@ -12,16 +12,15 @@
 -- the index; which stages exist is the whole report, a table indexed by
 -- bitmask (`wt-status.c:wt_shortstatus_unmerged`).
 --
--- Lua shapes: `Entry.x`/`.y` are one-character strings; `stageModes` and
--- `stageOids` are 1-based arrays of three (index s for stage s).  Enums are
+-- Lua shapes: `Entry.x`/`.y` are one-character strings.  Enums are
 -- strings: UntrackedMode "no"|"normal"|"all"; StatusFormat
--- "long"|"short"|"porcelainV1"|"porcelainV2"; `op` is sequencer's Operation
+-- "long"|"short"|"porcelainV1"; `op` is sequencer's Operation
 -- ("none"|"merge"|"cherryPick"|"revert"|"rebase").
 --
 -- diffcore, sequencer, revision, revwalk, refs and color are required lazily:
 -- diffcore → diff → status is a load-time cycle.
 
-local util, str, oidm, objects = require "util", require "str", require "oid", require "objects"
+local util, str, oidm = require "util", require "str", require "oid"
 local index, pathspec, ignore = require "index", require "pathspec", require "ignore"
 local dir, pathm, bit = require "dir", require "path", require "bit"
 local sub, find, concat = string.sub, string.find, table.concat
@@ -35,20 +34,13 @@ local M = {}
 ---@field behind integer
 
 ---@alias UntrackedMode "no"|"normal"|"all"
----@alias StatusFormat "long"|"short"|"porcelainV1"|"porcelainV2"
+---@alias StatusFormat "long"|"short"|"porcelainV1"
 
 ---@class StatusEntry
 ---@field path string
 ---@field x string          index-vs-HEAD; " " is "same"
 ---@field y string          worktree-vs-index
----@field headMode integer
----@field indexMode integer
----@field workMode integer
----@field headOid Oid
----@field indexOid Oid
 ---@field stagemask integer   bit s-1 set when stage s exists; 0 when merged
----@field stageModes integer[]  [1..3]
----@field stageOids Oid[]       [1..3]
 
 ---@class Status
 ---@field entries StatusEntry[]
@@ -70,9 +62,7 @@ local headsPrefix = "refs/heads/"
 ---caller sets x and y).
 ---@return StatusEntry
 local function newEntry(p, x, y)
-  return { path = p, x = x or "\0", y = y or "\0", headMode = 0, indexMode = 0,
-           workMode = 0, headOid = oidm.null, indexOid = oidm.null, stagemask = 0,
-           stageModes = { 0, 0, 0 }, stageOids = { oidm.null, oidm.null, oidm.null } }
+  return { path = p, x = x or "\0", y = y or "\0", stagemask = 0 }
 end
 
 ---A Tracking with nothing configured.
@@ -191,12 +181,8 @@ function M.computeStatus(repo, idx, ps, untracked)
         if u then byPath[#byPath + 1] = u end
         u = newEntry(e.path)
         conflicted[e.path] = true
-        local wst = index.statPath(repository.workTreePath(repo, e.path))
-        if wst then u.workMode = index.modeForFile(wst) end
       end
       u.stagemask = bit.bor(u.stagemask, bit.lshift(1, s - 1))
-      u.stageModes[s] = objects.canonMode(e.mode)
-      u.stageOids[s] = e.oid
     end
   end
   if u then byPath[#byPath + 1] = u end
@@ -220,27 +206,13 @@ function M.computeStatus(repo, idx, ps, untracked)
     if not conflicted[p.path] and diffcore.changed(repo, p) then
       local b = slot(p.path)
       b.x = diffcore.status(p)
-      b.headMode, b.indexMode = p.oldMode, p.newMode
-      b.headOid, b.indexOid = p.oldOid, p.newOid
     end
-  end
-
-  -- A staged path's working-tree mode is the index's unless the unstaged
-  -- pass says otherwise; porcelain v2 prints all three modes.
-  for _, b in ipairs(byPath) do
-    if b.stagemask == 0 then b.workMode = b.indexMode end
   end
 
   for _, p in ipairs(diffcore.pairsIndexWork(repo, idx, ps)) do
     if not conflicted[p.path] and diffcore.changed(repo, p) then
       local b = slot(p.path)
       b.y = diffcore.status(p)
-      b.workMode = p.newMode
-      if b.x == " " then
-        -- Not staged: HEAD and the index agree, and this pair's old side is both.
-        b.headMode, b.indexMode = p.oldMode, p.oldMode
-        b.headOid, b.indexOid = p.oldOid, p.oldOid
-      end
     end
   end
 
@@ -291,21 +263,22 @@ function M.computeStatus(repo, idx, ps, untracked)
 end
 
 -- ---------------------------------------------------------------------------
--- Rendering: one walk, four formats
+-- Rendering: one walk, three formats
 -- ---------------------------------------------------------------------------
 --
 -- Every format is a header, then *sections* (an optional heading and one row
 -- per path), then for the long format a closing sentence.  The formats differ
 -- in which of four buckets a path lands in:
 --
--- | bucket | long | porcelain v2 | short, porcelain v1 |
--- |---|---|---|---|
--- | 1 | staged | every merged path, `1 …` | *every* path, `XY f` |
--- | 2 | unmerged | every unmerged path, `u …` | -- |
--- | 3 | unstaged | -- | -- |
--- | 4 | untracked | untracked, `? f` | untracked, `?? f` |
+-- | bucket | long | short, porcelain v1 |
+-- |---|---|---|
+-- | 1 | staged | *every* path, `XY f` |
+-- | 2 | unmerged | -- |
+-- | 3 | unstaged | -- |
+-- | 4 | untracked | untracked, `?? f` |
 --
--- (1-based here; the Nim numbers them 0..3.)
+-- (1-based here; the Nim numbers them 0..3.  Porcelain v2, cut in
+-- docs/minimize-3.md, was the format that used bucket 2 outside the long one.)
 
 local sectionHeadings = { "Changes to be committed", "Unmerged paths",
                           "Changes not staged for commit", "Untracked files" }
@@ -316,25 +289,6 @@ local labelWidth = 12
 
 ---The long format's label for a change letter, padded to the column.
 local function labelFor(c) return str.alignLeft(changeLabels[c] or "unknown:", labelWidth) end
-
----Porcelain v2 spells "unchanged" as `.` so every field is non-blank.
-local function dotted(c) return c == " " and "." or c end
-
----One porcelain-v2 record.  A `u` record has four modes (three stages and the
----worktree) and three IDs; a `1` record three modes and two IDs.  `N...` is
----the rename score: gittle detects no renames.
----@param e StatusEntry
-local function v2Row(e, p)
-  local u = e.stagemask ~= 0
-  local modes = u and { e.stageModes[1], e.stageModes[2], e.stageModes[3], e.workMode }
-                  or { e.headMode, e.indexMode, e.workMode }
-  local oids = u and e.stageOids or { e.headOid, e.indexOid }
-  local f = { u and "u" or "1", dotted(e.x) .. dotted(e.y), "N..." }
-  for _, m in ipairs(modes) do f[#f + 1] = objects.formatMode(m) end
-  for _, o in ipairs(oids) do f[#f + 1] = oidm.hex(o) end
-  f[#f + 1] = p
-  return concat(f, " ")
-end
 
 ---`Your branch is up to date with 'origin/main'.` and its siblings, shared
 ---with `checkout` (`wt-status.c:wt_status_print_tracking`).  "" when there is
@@ -395,19 +349,7 @@ end
 local function header(st, fmt, branch, sep)
   if fmt ~= "long" and not branch then return "" end
   local t = st.tracking
-  if fmt == "porcelainV2" then
-    -- The last two fields are omitted *entirely* with no upstream.
-    local fields = {
-      { "oid", st.initial and "(initial)" or oidm.hex(st.headOid) },
-      { "head", st.detached and "(detached)" or st.branch } }
-    if #t.upstream > 0 then
-      fields[#fields + 1] = { "upstream", t.upstream }
-      if not t.gone then fields[#fields + 1] = { "ab", "+" .. t.ahead .. " -" .. t.behind } end
-    end
-    local out = {}
-    for i, f in ipairs(fields) do out[i] = "# branch." .. f[1] .. " " .. f[2] .. sep end
-    return concat(out)
-  elseif fmt == "short" or fmt == "porcelainV1" then
+  if fmt ~= "long" then
     if st.detached then return "## HEAD (no branch)" .. sep end
     if st.initial then return "## No commits yet on " .. st.branch .. sep end
     -- `## main...origin/main [ahead 1, behind 2]`; no bracket when level.
@@ -433,10 +375,10 @@ local function header(st, fmt, branch, sep)
   return result
 end
 
----The report, in whichever of the four formats was asked for.  `prefix` is
+---The report, in whichever of the three formats was asked for.  `prefix` is
 ---the directory paths are printed relative to ("" for the root -- porcelain
----v1's promise; `wt-status.c:wt_porcelain_print` clears `relative_paths` for
----v1 and the v2 printer does not).  `branch` is `-b`.
+---v1's promise; `wt-status.c:wt_porcelain_print` clears `relative_paths`).
+---`branch` is `-b`.
 ---@param st Status
 ---@param fmt StatusFormat
 ---@param untracked UntrackedMode
@@ -447,7 +389,6 @@ end
 ---@return string
 function M.renderStatus(st, fmt, untracked, prefix, branch, nulTerm, color)
   local long = fmt == "long"
-  local v2 = fmt == "porcelainV2"
   local sep = nulTerm and "\0" or "\n"
 
   -- Relative, and quoted except under `-z`.
@@ -462,8 +403,7 @@ function M.renderStatus(st, fmt, untracked, prefix, branch, nulTerm, color)
   for _, e in ipairs(st.entries) do
     local p = pathField(e.path)
     local u = e.stagemask ~= 0
-    if v2 then add(u and 2 or 1, v2Row(e, p))
-    elseif not long then add(1, e.x .. e.y .. " " .. p)
+    if not long then add(1, e.x .. e.y .. " " .. p)
     elseif u then
       local _, label = unmergedRow(e.stagemask)
       add(2, str.alignLeft(label, labelWidth + 5) .. p)
@@ -473,7 +413,7 @@ function M.renderStatus(st, fmt, untracked, prefix, branch, nulTerm, color)
     end
   end
   for _, p in ipairs(st.untracked) do
-    add(4, (long and "" or v2 and "? " or "?? ") .. pathField(p))
+    add(4, (long and "" or "?? ") .. pathField(p))
   end
 
   local out = { header(st, fmt, branch, sep) }

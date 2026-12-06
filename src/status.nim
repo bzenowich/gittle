@@ -61,16 +61,12 @@ type
     umNo, umNormal, umAll
 
   StatusFormat* = enum
-    sfLong, sfShort, sfPorcelainV1, sfPorcelainV2
+    sfLong, sfShort, sfPorcelainV1
 
   Entry* = object
     path*: string
     x*, y*: char            ## index-vs-HEAD, worktree-vs-index; ' ' is "same"
-    headMode*, indexMode*, workMode*: uint32
-    headOid*, indexOid*: Oid
     stagemask*: int         ## bit s-1 set when stage s exists; 0 when merged
-    stageModes*: array[3, uint32]
-    stageOids*: array[3, Oid]
 
   Status* = object
     entries*: seq[Entry]
@@ -196,11 +192,7 @@ proc computeStatus*(repo: Repository, idx: Index, ps: Pathspec,
       if u.stagemask != 0: byPath.add u
       u = Entry(path: e.path)
       conflicted.incl e.path
-      let (ok, st) = statPath(repo.workTreePath(e.path))
-      if ok: u.workMode = modeForFile(st)
     u.stagemask = u.stagemask or (1 shl (e.stage - 1))
-    u.stageModes[e.stage - 1] = canonMode(e.mode)
-    u.stageOids[e.stage - 1] = e.oid
   if u.stagemask != 0: byPath.add u
   for i in 0 ..< byPath.len:
     let letters = unmergedRow(byPath[i].stagemask)[0]
@@ -218,29 +210,11 @@ proc computeStatus*(repo: Repository, idx: Index, ps: Pathspec,
     if p.path in conflicted or not repo.changed(p): continue
     let i = slot(p.path)
     byPath[i].x = p.status
-    byPath[i].headMode = p.oldMode
-    byPath[i].indexMode = p.newMode
-    byPath[i].headOid = p.oldOid
-    byPath[i].indexOid = p.newOid
-
-  # Every staged path also has a working-tree mode, which is the index's
-  # unless the unstaged pass below says otherwise.  Porcelain v2 prints all
-  # three modes, and `000000` there would claim the file is gone.
-  for i in 0 ..< byPath.len:
-    if byPath[i].stagemask == 0: byPath[i].workMode = byPath[i].indexMode
 
   for p in pairsIndexWork(repo, idx, ps):
     if p.path in conflicted or not repo.changed(p): continue
     let i = slot(p.path)
     byPath[i].y = p.status
-    byPath[i].workMode = p.newMode
-    if byPath[i].x == ' ':
-      # Not staged, so HEAD and the index agree and the pair we have describes
-      # the index side; the HEAD side is the same.
-      byPath[i].headMode = p.oldMode
-      byPath[i].indexMode = p.oldMode
-      byPath[i].headOid = p.oldOid
-      byPath[i].indexOid = p.oldOid
 
   byPath.sort(proc (a, b: Entry): int = cmp(a.path, b.path))
   result.entries = byPath
@@ -284,23 +258,21 @@ proc computeStatus*(repo: Repository, idx: Index, ps: Pathspec,
 # Rendering: one walk, four formats
 # ---------------------------------------------------------------------------
 #
-# All four formats are the same three things in the same order: a header
+# All three formats are the same three things in the same order: a header
 # saying where HEAD is, a series of *sections* -- an optional heading and one
 # row per path -- and, for the long format, a closing sentence.  So there is
 # one renderer, and what the formats disagree about is which of four buckets
 # a path lands in and how its row is spelled:
 #
-# | bucket | long | porcelain v2 | short, porcelain v1 |
-# |---|---|---|---|
-# | 0 | staged, `modified:  f` | every merged path, `1 …` | *every* path, `XY f` |
-# | 1 | unmerged, `both modified:  f` | every unmerged path, `u …` | -- |
-# | 2 | unstaged, `modified:  f` | -- | -- |
-# | 3 | untracked, `f` | untracked, `? f` | untracked, `?? f` |
+# | bucket | long | short, porcelain v1 |
+# |---|---|---|
+# | 0 | staged, `modified:  f` | *every* path, `XY f` |
+# | 1 | unmerged, `both modified:  f` | -- |
+# | 2 | unstaged, `modified:  f` | -- |
+# | 3 | untracked, `f` | untracked, `?? f` |
 #
-# Bucket 1 is why porcelain v2 needs one at all: it prints every changed path
-# and *then* every unmerged one, which is the only place where a format's
-# order is not path order (`wt-status.c:wt_porcelain_v2_print`).  The short
-# format has a single bucket because it puts both letters of a path on one
+# (Porcelain v2, cut in docs/minimize-3.md, was the format that used bucket 1
+# outside the long one.)  The short format has a single bucket because it puts both letters of a path on one
 # line and so has nothing to split; the long format has three because it lists
 # an `MM` path twice, once as staged and once as not.
 
@@ -322,32 +294,6 @@ func labelFor(c: char): string =
   for (k, text) in changeLabels:
     if k == c: return text.alignLeft(labelWidth)
   "unknown:".alignLeft(labelWidth)
-
-func dotted(c: char): char =
-  ## Porcelain v2 spells "unchanged" as `.` where the short format spells it
-  ## as a space, so that every field of a record is non-blank and the record
-  ## splits on whitespace.
-  if c == ' ': '.' else: c
-
-proc v2Row(e: Entry, path: string): string =
-  ## One porcelain-v2 record: space-separated fields with the path last.
-  ##
-  ## The two record shapes differ only in how many fields of each kind they
-  ## carry, which is the whole reason they are one proc.  A `u` record has
-  ## *four* modes -- the three stages and the working tree -- and three object
-  ## IDs; a `1` record has three modes (HEAD, index, working tree) and two
-  ## IDs.  A parser tells them apart by the leading letter, not by counting
-  ## (`wt-status.c:wt_porcelain_v2_print_*`).  `N...` is the rename score,
-  ## which is always that: gittle detects no renames.
-  let u = e.stagemask != 0
-  let modes = if u: @(e.stageModes) & @[e.workMode]
-              else: @[e.headMode, e.indexMode, e.workMode]
-  let oids = if u: @(e.stageOids) else: @[e.headOid, e.indexOid]
-  var f = @[(if u: "u" else: "1"), dotted(e.x) & dotted(e.y), "N..."]
-  for m in modes: f.add formatMode(m)
-  for o in oids: f.add $o
-  f.add path
-  f.join(" ")
 
 proc trackingLine*(t: Tracking): string =
   ## `Your branch is up to date with 'origin/main'.` and its four siblings.
@@ -402,28 +348,16 @@ proc inProgressBlock(st: Status, unmerged: bool): string =
   result.add "\n"
 
 proc header(st: Status, fmt: StatusFormat, branch: bool, sep: string): string =
-  ## Where HEAD is, in each format's own words: up to four `# branch.*` lines
-  ## for porcelain v2, one `##` line for the short formats, a paragraph for
-  ## the long one.  All three say the same four things -- the branch, whether
-  ## it is detached or unborn, the upstream, and how far apart the two are --
-  ## in prose that shares no bytes with the others, which is why this is a
-  ## case and not a table.  The machine formats print it only under `-b`; the
-  ## long format always does.
+  ## Where HEAD is, in each format's own words: one `##` line for the short
+  ## formats, a paragraph for the long one.  Both say the same four things --
+  ## the branch, whether it is detached or unborn, the upstream, and how far
+  ## apart the two are -- in prose that shares no bytes with the other.  The
+  ## machine formats print it only under `-b`; the long format always does.
   # `-b` is the machine formats' switch for this whole block; the long format
   # has no such switch and always says where HEAD is.
   if fmt != sfLong and not branch: return
   let t = st.tracking
-  case fmt
-  of sfPorcelainV2:
-    # Built as fields because the last two are omitted *entirely* when there
-    # is no upstream: an absent relationship is silence here, not a zero.
-    var fields = @[("oid", if st.initial: "(initial)" else: $st.headOid),
-                   ("head", if st.detached: "(detached)" else: st.branch)]
-    if t.upstream.len > 0:
-      fields.add(("upstream", t.upstream))
-      if not t.gone: fields.add(("ab", "+" & $t.ahead & " -" & $t.behind))
-    for (k, v) in fields: result.add "# branch." & k & " " & v & sep
-  of sfShort, sfPorcelainV1:
+  if fmt != sfLong:
     if st.detached: result = "## HEAD (no branch)" & sep
     elif st.initial: result = "## No commits yet on " & st.branch & sep
     else:
@@ -438,7 +372,7 @@ proc header(st: Status, fmt: StatusFormat, branch: bool, sep: string): string =
       result = "## " & st.branch &
                (if t.upstream.len > 0: "..." & t.upstream else: "") &
                (if ab.len > 0: " [" & ab.join(", ") & "]" else: "") & sep
-  of sfLong:
+  else:
     if st.op == opRebase and st.opOnto.len > 0:
       result = "interactive rebase in progress; onto " & st.opOnto & "\n"
     elif st.detached: result = st.headDesc & "\n"
@@ -451,20 +385,16 @@ proc header(st: Status, fmt: StatusFormat, branch: bool, sep: string): string =
 proc renderStatus*(st: Status, fmt: StatusFormat, untracked: UntrackedMode,
                    prefix: string, branch = false, nulTerm = false,
                    color = false): string =
-  ## The report, in whichever of the four formats was asked for.
+  ## The report, in whichever of the three formats was asked for.
   ##
   ## `prefix` is the directory paths are printed relative to, and `""` prints
   ## them from the repository root.  That is porcelain v1's whole promise --
   ## its output does not depend on where you stood -- and it is the caller's
   ## decision to pass `""`, which is why v1 is nowhere distinguished from `-s`
-  ## below.  It is also the one thing that is easy to miss about the wire:
-  ## `wt-status.c:wt_porcelain_print` clears `relative_paths` for v1 and the
-  ## v2 printer does not, so `--porcelain=v2` from a subdirectory says
-  ## `../top.txt` where `--porcelain` says `top.txt`.
+  ## below (`wt-status.c:wt_porcelain_print` clears `relative_paths`).
   ##
   ## `branch` is `-b`; the long format ignores it and always names the branch.
   let long = fmt == sfLong
-  let v2 = fmt == sfPorcelainV2
   let sep = if nulTerm: "\0" else: "\n"
 
   proc pathField(p: string): string =
@@ -478,14 +408,13 @@ proc renderStatus*(st: Status, fmt: StatusFormat, untracked: UntrackedMode,
   for e in st.entries:
     let p = pathField(e.path)
     let u = e.stagemask != 0
-    if v2: rows[ord(u)].add v2Row(e, p)
-    elif not long: rows[0].add e.x & e.y & " " & p
+    if not long: rows[0].add e.x & e.y & " " & p
     elif u: rows[1].add unmergedRow(e.stagemask)[1].alignLeft(labelWidth + 5) & p
     else:
       if e.x != ' ': rows[0].add labelFor(e.x) & p
       if e.y != ' ': rows[2].add labelFor(e.y) & p
   for p in st.untracked:
-    rows[3].add (if long: "" elif v2: "? " else: "?? ") & pathField(p)
+    rows[3].add (if long: "" else: "?? ") & pathField(p)
 
   result = header(st, fmt, branch, sep)
   if long: result.add inProgressBlock(st, rows[1].len > 0)

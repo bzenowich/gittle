@@ -425,9 +425,9 @@ end
 
 -- -- writing -------------------------------------------------------------------
 --
--- Every write is a transaction, even a single one: `update-ref --stdin`,
--- fetch and push need all-or-nothing batches, and building the one-ref case
--- on the batch case keeps one code path.
+-- Every write is a transaction, even a single one: a fetch needs an
+-- all-or-nothing batch, and building the one-ref case on the batch case
+-- keeps one code path.
 --
 --   prepare   take every lock, verify every old value, decide what to write
 --   commit    rename every lock into place
@@ -631,7 +631,7 @@ function M.add(tx, update)
   local u = normalizeUpdate(update)
   failIf(tx.state ~= "open", "ref transaction is no longer open")
   failIf(not refname.isValidRefname(u.name, true), "invalid ref name: '" .. u.name .. "'")
-  -- git spells a delete as an update to the null ID (`update-ref --stdin`).
+  -- git spells a delete as an update to the null ID (git's `update-ref --stdin`).
   if u.kind == "set" and u.newOid == oidm.null then u.kind = "delete" end
   if u.kind == "setSymbolic" then
     failIf(not refname.isValidRefname(u.newTarget, true),

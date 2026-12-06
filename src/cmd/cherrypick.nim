@@ -13,12 +13,11 @@
 ## file names the commit in progress.
 ##
 ## In scope (docs/06, docs/08, docs/05 `sequencer`): `<commit>…` and ranges,
-## `--no-edit`, `-x`, `-n`/`--no-commit`, `-s`/`--signoff`, and
-## `--continue`/`--skip`/`--quit`/`--abort`.  `-e` and `--no-signoff` were
-## refused in the second minimisation pass (docs/minimize-2.md B4): `revert`
-## opens the editor by default and `cherry-pick` never does, so `-e` only ever
-## restated one of those, and `--no-signoff` only ever undid a `-s` on the same
-## command line.  Cut: `-m` (picking a merge
+## `--no-edit`, `-x`, `-n`/`--no-commit`, and
+## `--continue`/`--skip`/`--quit`/`--abort`.  `-e` was refused in the second
+## minimisation pass (docs/minimize-2.md B4): `revert` opens the editor by
+## default and `cherry-pick` never does, so `-e` only ever restated one of
+## those.  `-s`/`--signoff` went in the third (docs/minimize-3.md).  Cut: `-m` (picking a merge
 ## relative to a parent), `--ff`, `--allow-empty`, `--empty=`, `--cleanup`,
 ## `--strategy`/`-X`, `--reference`, and rerere.
 ##
@@ -94,11 +93,11 @@ proc writeTodo(repo: Repository, k: Kind, todo: seq[Oid], from0: int) =
   repo.writeState(sequencerDir / "todo", text)
 
 proc doCommit(repo: Repository, idx: Index, msg0: string, author: Ident,
-              useEditor, signoff: bool, reflog: string, showDate = true): int =
+              useEditor: bool, reflog: string, showDate = true): int =
   ## Write the replayed commit.  The tree comes from the index, so this is the
   ## same act whether the pick applied cleanly or the user resolved it by hand
   ## and ran `--continue`.
-  let msg = repo.finalMessage(msg0, useEditor, signoff)
+  let msg = repo.finalMessage(msg0, useEditor)
   let head = repo.refs.resolveRef(headRef)
   repo.summarizeCommit(
     repo.commitOnHead(idx, @[head.oid], author, msg, reflog & subject(msg)),
@@ -127,7 +126,7 @@ proc collect(repo: Repository, args: seq[string]): seq[Oid] =
       failIf(not repo.looksLikeRev(a), "bad revision '" & a & "'")
       result.add repo.resolveCommittish(a)
 
-proc replay(c: Ctx, todo: seq[Oid], k: Kind, recordOrigin, noCommit, signoff,
+proc replay(c: Ctx, todo: seq[Oid], k: Kind, recordOrigin, noCommit,
             useEditor: bool, sequence = false): int =
   ## Apply each commit in turn, stopping at the first conflict.
   ##
@@ -189,21 +188,22 @@ proc replay(c: Ctx, todo: seq[Oid], k: Kind, recordOrigin, noCommit, signoff,
       return 1
 
     let author = if k == pkCherry: cm.author else: getIdent(repo.cfg, irAuthor)
-    result = doCommit(repo, idx, msg, author, useEditor, signoff,
+    result = doCommit(repo, idx, msg, author, useEditor,
                       reflog = k.verb & ": ")
     if result != 0: return
   if seq0: repo.removeState(sequencerDir)
 
 const
-  synopsis = "[--no-edit] [-x] [-n] [-s] <commit>…\n--continue | --skip | --quit | --abort"
+  synopsis = "[--no-edit] [-x] [-n] <commit>…\n--continue | --skip | --quit | --abort"
   options = [
     opt("-x", help = "append `(cherry picked from commit …)` to the message"),
     opt("-n|--no-commit", help = "apply to the index and tree, do not commit"),
-    opt("-s|--signoff", help = "add a Signed-off-by trailer"),
     opt("--no-edit", help = "never open the editor"),
     opt("-e|--edit", okRefused,
         help = "revert opens the editor and cherry-pick never does; --no-edit is the only override"),
-    opt("--no-signoff", okRefused, help = "no Signed-off-by is added unless -s says so"),
+    # Signoff was cut in docs/minimize-3.md: no use in the recorded sessions,
+    # and the trailer can be written into the message by hand.
+    opt("-s|--signoff|--no-signoff", okRefused, help = "docs/minimize-3.md"),
     opt("--continue", help = "go on after resolving conflicts"),
     opt("--skip", help = "drop the current commit and go on"),
     opt("--quit", help = "forget the operation, keeping the tree as it is"),
@@ -219,7 +219,6 @@ proc run(c: Ctx, argv: seq[string], k: Kind): int =
   ## continue/skip/quit/abort a stopped operation or start replaying the
   ## named commits.
   let o = parse(options, argv, k.verb, synopsis)
-  let signoff = o.has "signoff"
   let recordOrigin = o.has "x"
   let noCommit = o.has "no-commit"
   let noEdit = o.has "no-edit"
@@ -271,7 +270,7 @@ proc run(c: Ctx, argv: seq[string], k: Kind): int =
       # `CHERRY_PICK_HEAD` is what makes it recognisable, and a revert is not.
       let rc = doCommit(repo, idx, cleanupMessage(repo.readState("MERGE_MSG"),
                                                   dropComments = true),
-                        author, useEditor = false, signoff = false,
+                        author, useEditor = false,
                         reflog = (if k == pkCherry: "commit (cherry-pick): "
                                   else: "commit: "),
                         showDate = k == pkCherry)
@@ -289,7 +288,7 @@ proc run(c: Ctx, argv: seq[string], k: Kind): int =
       repo.removeState(sequencerDir)
       return 0
     return c.replay(rest, k, recordOrigin = false, noCommit = false,
-                    signoff = false, useEditor = false, sequence = true)
+                    useEditor = false, sequence = true)
 
   repo.refuseIfInProgress(idx, k.verb)
   failIf(specs.len == 0, "no commit specified\n" & o.use)
@@ -297,7 +296,7 @@ proc run(c: Ctx, argv: seq[string], k: Kind): int =
   # when there is a terminal to open one on
   # (`builtin/revert.c` asks `isatty` for its default).
   let useEditor = k == pkRevert and not noEdit and isTty() and isatty(0) != 0
-  c.replay(repo.collect(specs), k, recordOrigin, noCommit, signoff, useEditor)
+  c.replay(repo.collect(specs), k, recordOrigin, noCommit, useEditor)
 
 # Entry point for `cherry-pick`.
 proc cmdCherryPick*(c: Ctx, argv: seq[string]): int = run(c, argv, pkCherry)

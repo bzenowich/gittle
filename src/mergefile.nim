@@ -3,8 +3,8 @@
 ## Given a common ancestor and two descendants of it, produce the text that
 ## contains both sets of changes -- and, where they overlap, conflict markers
 ## naming the two sides.  Every conflict gittle ever writes comes out of this
-## file, whether the caller was `merge-file`, `merge`, `cherry-pick`, `revert`,
-## `rebase` or `stash apply`.
+## file, whether the caller was `merge`, `cherry-pick`, `revert` or
+## `stash apply`.
 ##
 ## ## How a three-way merge is actually computed
 ##
@@ -41,7 +41,7 @@
 ##   two of them back into a single conflict.  Two conflicts separated by one
 ##   common line take more lines on screen than one conflict does.
 ##
-## `merge-file` runs one level higher again (`XDL_MERGE_ZEALOUS_ALNUM`), where
+## git's `merge-file` runs one level higher again (`XDL_MERGE_ZEALOUS_ALNUM`), where
 ## a gap is swallowed regardless of its length if it contains no letter or
 ## digit: a run of `}`, `*/` and blank lines is not context worth preserving.
 ##
@@ -52,8 +52,7 @@
 ## default one.  The consequence is the same as it is for `diff`: on inputs
 ## where the two disagree, both answers are correct three-way merges of the
 ## same three files, and gittle prints the minimal one.  The oracle passes
-## `--diff-algorithm=minimal` (`merge-file`) and `-Xdiff-algorithm=minimal`
-## (`merge`) for that reason.
+## `-Xdiff-algorithm=minimal` to git's `merge` for that reason.
 ##
 ## Also cut, all of them options this file would otherwise need a parameter
 ## for (docs/10, docs/05): `--diff3`/`--zdiff3` (conflicts never show the
@@ -73,7 +72,7 @@ type
     ## simplify; they differ only in whether a gap with no letter or digit in
     ## it counts as a reason to keep two conflicts apart.
     mlZealous       ## `XDL_MERGE_ZEALOUS`: what `merge` and friends use
-    mlZealousAlnum  ## `XDL_MERGE_ZEALOUS_ALNUM`: what `merge-file` uses
+    mlZealousAlnum  ## `XDL_MERGE_ZEALOUS_ALNUM`: what git's `merge-file` uses
 
   Region = object
     ## One decided stretch of the output, in three coordinate systems at once:

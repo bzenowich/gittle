@@ -44,7 +44,6 @@ function M.strip(s, chars)
   local c = chars or "%s"
   return (s:gsub("^[" .. c .. "]+", ""):gsub("[" .. c .. "]+$", ""))
 end
-function M.rstrip(s) return (s:gsub("%s+$", "")) end
 
 ---Split on a plain separator (Nim's `split(s, sep)`): "a,,b" gives
 ---{"a", "", "b"} and "" gives {""}.

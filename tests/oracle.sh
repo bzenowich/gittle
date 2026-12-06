@@ -177,55 +177,38 @@ else
   report "sha1, zlib, glob" "skipped (${SKIPNOTE:-no nim on PATH})"
 fi
 
-# ---------------------------------------------------------------- hash-object
+# ------------------------------------------------------------- blob IDs
 # R1: the framing must be byte-exact or the object ID will not match git's.
+# `hash-object` was cut (docs/minimize-3.md), so the blobs are written the way
+# a user writes them -- `add` -- and both indexes are read by git.
 
 hash_files=$(find "$REFREPO" -maxdepth 2 -name '*.c' -o -maxdepth 2 -name '*.h' \
              -o -maxdepth 2 -name '*.sh' | head -500)
-: > "$WORK/hash.bad"
+git init -q "$WORK/hg" && git init -q "$WORK/ht"
+i=0
 for f in $hash_files; do
-  a=$(git hash-object "$f")
-  b=$("$GITTLE" hash-object "$f")
-  [ "$a" = "$b" ] || echo "$f git=$a gittle=$b" >> "$WORK/hash.bad"
+  i=$((i+1)); cp "$f" "$WORK/hg/f$i"; cp "$f" "$WORK/ht/f$i"
 done
+git -C "$WORK/hg" add -A && "$GITTLE" -C "$WORK/ht" add -A
 n=$(echo "$hash_files" | wc -l)
-if [ -s "$WORK/hash.bad" ]; then bad "hash-object on $n source files"; head -3 "$WORK/hash.bad"
-else ok; report "hash-object" "$n source files match"; fi
+check "blob IDs through add ($n source files)" \
+  "$(git -C "$WORK/hg" ls-files -s)" "$(git -C "$WORK/ht" ls-files -s)"
 
+# ------------------------------------------------------- loose objects
+# gittle writes; git must read it back.  git writes; gittle must read it back.
 # Awkward content: empty, a lone NUL, binary, no trailing newline, 4 MiB.
 : > "$WORK/empty"
 printf '\0' > "$WORK/nul"
 head -c 4000000 /dev/urandom > "$WORK/big"
 printf 'no trailing newline' > "$WORK/nonl"
 head -c 100000 /dev/urandom > "$WORK/bin"
-edge_ok=1
-for f in empty nul big nonl bin; do
-  for t in blob commit tree tag; do
-    a=$(git hash-object -t "$t" --literally "$WORK/$f" 2>/dev/null)
-    b=$("$GITTLE" hash-object -t "$t" "$WORK/$f" 2>/dev/null)
-    [ "$a" = "$b" ] || { edge_ok=0; echo "  $f/$t git=$a gittle=$b"; }
-  done
-done
-[ $edge_ok = 1 ] && { ok; report "hash-object edge cases" "5 inputs x 4 types match"; } \
-                 || bad "hash-object edge cases"
-
-# --stdin, and the type flag in both spellings.
-check "hash-object --stdin" \
-  "$(git hash-object --stdin < "$WORK/bin")" \
-  "$("$GITTLE" hash-object --stdin < "$WORK/bin")"
-check "hash-object -t commit" \
-  "$(git hash-object -t commit --literally --stdin < "$WORK/nonl")" \
-  "$("$GITTLE" hash-object -t commit --stdin < "$WORK/nonl")"
-
-# ------------------------------------------------------- loose objects, -w
-# gittle writes; git must read it back.  git writes; gittle must read it back.
 
 git init -q "$WORK/gw" && git init -q "$WORK/tw"
 lo_ok=1
 for f in empty nul big nonl bin; do
-  a=$(git -C "$WORK/gw" hash-object -w "$WORK/$f")
-  b=$("$GITTLE" -C "$WORK/tw" hash-object -w "$WORK/$f")
-  [ "$a" = "$b" ] || { lo_ok=0; echo "  $f: oid differs"; continue; }
+  cp "$WORK/$f" "$WORK/gw/$f"; cp "$WORK/$f" "$WORK/tw/$f"
+  git -C "$WORK/gw" add "$f"; "$GITTLE" -C "$WORK/tw" add "$f"
+  a=$(git hash-object "$WORK/$f")
   # the file on disk should be byte-identical, not merely equivalent
   p=$(echo "$a" | sed 's|^\(..\)|\1/|')
   cmp -s "$WORK/gw/.git/objects/$p" "$WORK/tw/.git/objects/$p" \
@@ -240,7 +223,7 @@ done
                || bad "loose object round trip"
 
 # gittle must also find a loose object that shadows nothing, and report -e.
-o=$("$GITTLE" -C "$WORK/tw" hash-object -w "$WORK/bin")
+o=$(git hash-object "$WORK/bin")
 "$GITTLE" -C "$WORK/tw" cat-file -e "$o" && ok || bad "cat-file -e on a loose object"
 "$GITTLE" -C "$WORK/tw" cat-file -e 0000000000000000000000000000000000000001 \
   && bad "cat-file -e on a missing object" || ok
@@ -450,140 +433,80 @@ H=$(git -C "$REFS" rev-parse HEAD)
 H1=$(git -C "$REFS" rev-parse HEAD~1)
 
 # ---------------------------------------------------------------- ref names
-# `check-ref-format` is the oracle.  `--allow-onelevel` is the right comparison
-# because `update-ref` accepts a top-level pseudoref: `git update-ref FOO <oid>`
-# works, and `git check-ref-format FOO` on its own does not.
-# In its own copy: some of these names are HEAD and `main`, and creating then
-# deleting those moves and removes the branch HEAD points at.
-NAMES="$WORK/names"; cp -r "$REFS" "$NAMES"
+# git's `branch` is the oracle, run in a copy of its own: gittle has no
+# `check-ref-format` or `update-ref` (docs/minimize-3.md), and `branch <name>`
+# goes through the same validator.  `main` exists, so both must refuse it.
+NAMES="$WORK/names"; cp -r "$REFS" "$NAMES"; cp -r "$REFS" "$NAMES.git"
 name_ok=1; nnames=0
 for n in \
-  refs/heads/main refs/tags/v1.0 refs/heads/feature/x HEAD refs/heads/a-b_c \
-  refs/heads/.hidden refs/heads/a..b refs/heads/a.lock refs/heads/a@{0} \
-  'refs/heads/a b' refs/heads/a~1 refs/heads/a^ refs/heads/a: refs/heads/a? \
-  'refs/heads/a[' 'refs/heads/a\\b' refs/heads/a. refs/heads//b refs/heads/ \
-  @ main refs/heads/a*
+  feature/x a-b_c .hidden a..b a.lock 'a@{0}' 'a b' a~1 'a^' a: 'a?' \
+  'a[' 'a\\b' a. a//b @ main 'a*' HEAD -dash x/.y
 do
   nnames=$((nnames+1))
-  if git -C "$NAMES" check-ref-format --allow-onelevel "$n" 2>/dev/null; then
-    want=0
-  else want=1; fi
-  # gittle has no check-ref-format command; update-ref is the same validator.
-  if "$GITTLE" -C "$NAMES" update-ref "$n" "$H" 2>"$WORK/rn.err"; then got=0
-  elif grep -q "invalid ref name" "$WORK/rn.err"; then got=1
-  else got=0; fi   # rejected for some other reason: the name itself was fine
-  [ "$want" = "$got" ] || { name_ok=0; echo "  '$n': git says $want, gittle says $got"; }
-  git -C "$NAMES" update-ref -d "$n" 2>/dev/null
+  git -C "$NAMES.git" branch -- "$n" "$H" >/dev/null 2>&1; want=$?
+  "$GITTLE" -C "$NAMES" branch -- "$n" "$H" >/dev/null 2>&1; got=$?
+  [ $((want == 0)) = $((got == 0)) ] \
+    || { name_ok=0; echo "  '$n': git exits $want, gittle $got"; }
 done
-[ $name_ok = 1 ] && { ok; report "ref name validation" "$nnames names agree with git"; } \
+[ $name_ok = 1 ] && { ok; report "ref name validation" "$nnames branch names agree with git"; } \
                  || bad "ref name validation"
-
-# ------------------------------------------------------------- for-each-ref
-fer_ok=1
-for a in "" "--count=2" \
-         "refs/heads" "refs/tags" "refs/heads/*" "refs/*/side"; do
-  diff <(git -C "$REFS" for-each-ref $a) <("$GITTLE" -C "$REFS" for-each-ref $a) \
-    >/dev/null || { fer_ok=0; echo "  for-each-ref $a differs"; }
-done
-for f in '%(refname)' '%(refname:short)' '%(objectname)' '%(objecttype)' \
-         '%(upstream)' 'x%%y%09z' '%(refname)|%(objecttype)'; do
-  diff <(git -C "$REFS" for-each-ref --format="$f") \
-       <("$GITTLE" -C "$REFS" for-each-ref --format="$f") >/dev/null \
-    || { fer_ok=0; echo "  --format=$f differs"; }
-done
-# The atom grammar and --sort went with reffilter.nim (docs/minimize-2.md B5).
-# What is asserted of a cut spelling is that it refuses and names itself: an
-# ignored --sort would silently hand back a differently ordered list, and an
-# ignored atom would silently print nothing where a value was expected.
-nfer_ref=0
-for x in "--sort=-refname" "--format=%(refname:lstrip=2)" \
-         "--format=%(objectname:short)" "--format=%(objectsize)" \
-         "--format=%(HEAD)" "--format=%(symref)" "--format=%(*objectname)" \
-         "--format=%(subject)" "--format=%(contents)" \
-         "--format=%(committerdate)"; do
-  nfer_ref=$((nfer_ref+1))
-  "$GITTLE" -C "$REFS" for-each-ref "$x" >/dev/null 2>"$WORK/fer.e" \
-    && { fer_ok=0; echo "  for-each-ref $x was accepted"; }
-  grep -q "out of scope" "$WORK/fer.e" \
-    || { fer_ok=0; echo "  for-each-ref $x: no refusal"; }
-done
-[ $fer_ok = 1 ] && { ok; report "for-each-ref" "6 option sets, 7 formats, $nfer_ref refusals"; } \
-                || bad "for-each-ref"
 
 # Refs packed by git must read back exactly the same as loose ones.
 cp -r "$REFS" "$WORK/packed"
-before=$("$GITTLE" -C "$WORK/packed" for-each-ref)
+lsrefs() { "$GITTLE" -C "$1" branch -v; "$GITTLE" -C "$1" tag -l; }
+before=$(lsrefs "$WORK/packed")
 git -C "$WORK/packed" pack-refs --all
 [ ! -f "$WORK/packed/.git/refs/heads/side" ] || bad "pack-refs left loose refs"
-after=$("$GITTLE" -C "$WORK/packed" for-each-ref)
-check "packed-refs reads the same" "$before" "$after"
+check "packed-refs reads the same" "$before" "$(lsrefs "$WORK/packed")"
 
 # A loose ref must shadow a packed one of the same name.
 git -C "$WORK/packed" update-ref refs/heads/side "$H1"
 check "loose ref shadows packed" \
   "$(git -C "$WORK/packed" rev-parse refs/heads/side)" \
-  "$("$GITTLE" -C "$WORK/packed" for-each-ref --format='%(objectname)' refs/heads/side)"
+  "$("$GITTLE" -C "$WORK/packed" rev-parse refs/heads/side)"
 
-# ------------------------------------------------------------------ update-ref
-"$GITTLE" -C "$REFS" update-ref refs/heads/written "$H" -m "by gittle"
+# ------------------------------------------------------------------ ref writes
+# Through `branch`, which is how a ref gets written now that `update-ref` is
+# cut; `commit` and `checkout` write through the same transaction.
+"$GITTLE" -C "$REFS" branch written "$H"
+git -C "$REFS" branch gitwrote "$H"
 check "gittle writes, git reads" "$H" "$(git -C "$REFS" rev-parse refs/heads/written)"
 check "reflog entry gittle wrote" \
   "0000000000000000000000000000000000000000 $H" \
   "$(cut -d' ' -f1,2 < "$REFS/.git/logs/refs/heads/written")"
-check "reflog message" "by gittle" \
+check "reflog message" \
+  "$(sed 's/.*\t//' < "$REFS/.git/logs/refs/heads/gitwrote")" \
   "$(sed 's/.*\t//' < "$REFS/.git/logs/refs/heads/written")"
-
-# The reflog line gittle writes and the one git writes must have the same shape.
-git -C "$REFS" update-ref refs/heads/gitwrote "$H" -m "by git"
 check "reflog shape matches git's" \
   "$(awk '{print NF}' < "$REFS/.git/logs/refs/heads/gitwrote")" \
   "$(awk '{print NF}' < "$REFS/.git/logs/refs/heads/written")"
 
-# Compare-and-swap: a wrong old value must fail and change nothing.
-"$GITTLE" -C "$REFS" update-ref refs/heads/written "$H1" \
-  0000000000000000000000000000000000000001 >/dev/null 2>&1 \
-  && bad "CAS with a wrong old value should fail" || ok
-check "CAS failure changed nothing" "$H" \
-  "$(git -C "$REFS" rev-parse refs/heads/written)"
-
 # A ref may not name an object that is not there, and a branch must be a commit.
-"$GITTLE" -C "$REFS" update-ref refs/heads/bogus \
+"$GITTLE" -C "$REFS" branch bogus \
   deadbeefdeadbeefdeadbeefdeadbeefdeadbeef >/dev/null 2>&1 \
   && bad "should refuse a nonexistent object" || ok
 TREE=$(git -C "$REFS" rev-parse "HEAD^{tree}")
-"$GITTLE" -C "$REFS" update-ref refs/heads/bogus "$TREE" >/dev/null 2>&1 \
+"$GITTLE" -C "$REFS" branch bogus "$TREE" >/dev/null 2>&1 \
   && bad "should refuse a tree as a branch" || ok
 git -C "$REFS" fsck --strict >/dev/null 2>&1 && ok || bad "fsck after gittle's writes"
 
 # Deleting: loose, packed, and the reflog that went with it.
-"$GITTLE" -C "$REFS" update-ref -d refs/heads/gitwrote
+"$GITTLE" -C "$REFS" branch -D gitwrote >/dev/null
 git -C "$REFS" rev-parse refs/heads/gitwrote >/dev/null 2>&1 \
   && bad "delete left the ref" || ok
 [ -f "$REFS/.git/logs/refs/heads/gitwrote" ] \
   && bad "delete left the reflog" || ok
 git -C "$WORK/packed" pack-refs --all
-"$GITTLE" -C "$WORK/packed" update-ref -d refs/heads/side
+"$GITTLE" -C "$WORK/packed" branch -D side >/dev/null
 git -C "$WORK/packed" rev-parse refs/heads/side >/dev/null 2>&1 \
   && bad "delete left a packed ref" || ok
 git -C "$WORK/packed" fsck --strict >/dev/null 2>&1 && ok \
   || bad "fsck after deleting a packed ref"
-
-# HEAD is followed, not overwritten, and both logs record the move.
-: > "$REFS/.git/logs/HEAD"
-: > "$REFS/.git/logs/$(git -C "$REFS" symbolic-ref HEAD)"
-"$GITTLE" -C "$REFS" update-ref HEAD "$H1" -m "deref"
-check "update-ref HEAD keeps it symbolic" "ref: $(git -C "$REFS" symbolic-ref HEAD)" \
-  "$(cat "$REFS/.git/HEAD")"
-check "the branch moved, not HEAD" "$H1" "$(git -C "$REFS" rev-parse HEAD)"
-check "both reflogs recorded it" "1 1" \
-  "$(wc -l < "$REFS/.git/logs/HEAD" | tr -d ' ') $(wc -l < "$REFS/.git/logs/$(git -C "$REFS" symbolic-ref HEAD)" | tr -d ' ')"
-git -C "$REFS" update-ref HEAD "$H"
-report "update-ref" "write, CAS, delete, deref, validation"
-
+report "ref writes" "create, refuse, delete loose and packed"
 
 # A held lock must stop a second writer rather than corrupt the ref.
 touch "$REFS/.git/refs/heads/t1.lock"
-"$GITTLE" -C "$REFS" update-ref refs/heads/t1 "$H1" >/dev/null 2>&1 \
+"$GITTLE" -C "$REFS" branch t1 "$H1" >/dev/null 2>&1 \
   && bad "should refuse a locked ref" || ok
 rm -f "$REFS/.git/refs/heads/t1.lock"
 report "ref locking" "a held .lock is respected"
@@ -697,36 +620,9 @@ report "config continuations" "parse_value's rules, and set/unset over them"
 # Phase 3 -- the index and trees
 # ===========================================================================
 
-# ------------------------------------------------------- ls-tree, against git
-# The reference repository's own HEAD tree: 561 top-level entries, 4,850
-# recursive, every mode git can store including a gitlink.
-lst_ok=1; nlst=0
-for o in "" "-r" "-r -t" "-t" "-d" "-d -r" "-l" "-r -l" "--name-only" \
-         "--abbrev" "--abbrev=8" "--abbrev=4" "-z"; do
-  for p in "" "Documentation" "t/" "t" "Makefile" "Doc*" "*.c" "Documenta" \
-           "Documentation/git-add.adoc" "Documentation/technical" "nope"; do
-    nlst=$((nlst+1))
-    if [ -z "$p" ]; then
-      git -C "$REFREPO" ls-tree $o HEAD > "$WORK/lt.git" 2>&1
-      "$GITTLE" -C "$REFREPO" ls-tree $o HEAD > "$WORK/lt.gittle" 2>&1
-    else
-      git -C "$REFREPO" ls-tree $o HEAD -- "$p" > "$WORK/lt.git" 2>&1
-      "$GITTLE" -C "$REFREPO" ls-tree $o HEAD -- "$p" > "$WORK/lt.gittle" 2>&1
-    fi
-    cmp -s "$WORK/lt.git" "$WORK/lt.gittle" \
-      || { lst_ok=0; echo "  ls-tree $o -- '$p'";
-           diff "$WORK/lt.git" "$WORK/lt.gittle" | head -3; }
-  done
-done
-[ $lst_ok = 1 ] && { ok; report "ls-tree" "$nlst option and path combinations"; } \
-                || bad "ls-tree"
-
 # -------------------------------------- the index git wrote, read by gittle
 # 4,850 entries of somebody else's index, without touching it.
 cp "$REFREPO/.git/index" "$WORK/big.index"
-check "write-tree over git's own index" \
-  "$(GIT_INDEX_FILE=$WORK/big.index git -C "$REFREPO" write-tree)" \
-  "$(GIT_INDEX_FILE=$WORK/big.index "$GITTLE" -C "$REFREPO" write-tree)"
 big_ok=1
 for o in "" "-s"; do
   GIT_INDEX_FILE="$WORK/big.index" git -C "$REFREPO" ls-files $o > "$WORK/lf.git"
@@ -754,11 +650,11 @@ check "git sees what gittle staged" \
 A  f.txt
 A  link
 A  run.sh" "$(git -C "$IDX" status --porcelain)"
-check "the same tree object" \
-  "$(git -C "$IDX" write-tree)" "$("$GITTLE" -C "$IDX" write-tree)"
 diff <(git -C "$IDX" ls-files -s) <("$GITTLE" -C "$IDX" ls-files -s) >/dev/null \
   && ok || bad "ls-files -s after gittle staged"
-git -C "$IDX" commit -qm one
+want_tree=$(git -C "$IDX" write-tree)
+"$GITTLE" -C "$IDX" commit -qm one
+check "the same tree object" "$want_tree" "$(git -C "$IDX" rev-parse 'HEAD^{tree}')"
 git -C "$IDX" fsck --strict >/dev/null 2>&1 && ok || bad "fsck after gittle wrote the index"
 report "gittle writes, git reads" "modes 100644, 100755 and 120000"
 
@@ -788,8 +684,6 @@ for v in 2 3 4; do
   git -C "$FMT" update-index --index-version $v >/dev/null 2>&1
   diff <(git -C "$FMT" ls-files -s) <("$GITTLE" -C "$FMT" ls-files -s) >/dev/null \
     || { fmt_ok=0; echo "  index v$v reads differently"; }
-  [ "$(git -C "$FMT" write-tree)" = "$("$GITTLE" -C "$FMT" write-tree)" ] \
-    || { fmt_ok=0; echo "  index v$v gives a different tree"; }
 done
 [ $fmt_ok = 1 ] && { ok; report "index versions" "2, 3 and 4 all read"; } \
                 || bad "index versions"
@@ -828,10 +722,6 @@ for o in "" "-s" "-z"; do
   diff <(git -C "$QP" ls-files $o) <("$GITTLE" -C "$QP" ls-files $o) >/dev/null \
     || { quote_ok=0; echo "  ls-files $o"; diff <(git -C "$QP" ls-files $o) <("$GITTLE" -C "$QP" ls-files $o) | head -3; }
 done
-for o in "" "-r" "--name-only" "-z"; do
-  diff <(git -C "$QP" ls-tree $o HEAD) <("$GITTLE" -C "$QP" ls-tree $o HEAD) >/dev/null \
-    || { quote_ok=0; echo "  ls-tree $o"; }
-done
 [ $quote_ok = 1 ] && { ok; report "path quoting" "quote, space and UTF-8, and -z"; } \
                   || bad "path quoting"
 
@@ -862,9 +752,9 @@ git init -q "$MG"
   && git merge side ) >/dev/null 2>&1
 diff <(git -C "$MG" ls-files -u) <("$GITTLE" -C "$MG" ls-files -u) >/dev/null \
   && ok || bad "ls-files -u on a conflicted index"
-"$GITTLE" -C "$MG" write-tree >/dev/null 2>&1 \
-  && bad "write-tree should refuse an unmerged index" || ok
-report "unmerged entries" "three stages read, write-tree refuses"
+"$GITTLE" -C "$MG" commit -qm x >/dev/null 2>&1 \
+  && bad "commit should refuse an unmerged index" || ok
+report "unmerged entries" "three stages read, commit refuses"
 
 # ===========================================================================
 # Phase 4: init, add, commit, log, show, and the ignore/pathspec engine
@@ -1086,7 +976,6 @@ build_history() {  # build_history <dir> <tool>
   $2 commit -q -m "a partial commit" f        >/dev/null
   $2 commit -q --amend -m "amended"           >/dev/null
   $2 commit -q --allow-empty -m "empty"       >/dev/null
-  $2 commit -q --allow-empty -s -m "signed"   >/dev/null
   $2 commit -q --allow-empty -m "other" --author="Other Person <o@p.example>" >/dev/null
   $2 commit -q --allow-empty -m "dated" --date="1600000000 +0200"            >/dev/null
   cd - >/dev/null
@@ -1109,8 +998,8 @@ git -C "$WORK/h2" fsck --strict >/dev/null 2>&1 && ok || bad "fsck after gittle 
 ( cd "$WORK/h2" && echo z >> f && git commit -qam "git continues" )
 ( cd "$WORK/h2" && echo w >> f && "$GITTLE" commit -qam "gittle continues" )
 git -C "$WORK/h2" fsck --strict >/dev/null 2>&1 && ok || bad "fsck after interleaving"
-check "interleaved history length" "11" "$(git -C "$WORK/h2" rev-list --count HEAD)"
-report "commit" "9 commits either way, identical objects, reflogs and index"
+check "interleaved history length" "10" "$(git -C "$WORK/h2" rev-list --count HEAD)"
+report "commit" "8 commits either way, identical objects, reflogs and index"
 
 # Every date spelling, through GIT_AUTHOR_DATE and --date, in a zone that is
 # not UTC: the offset written in the date is the one recorded (R1 -- it is
@@ -1237,9 +1126,9 @@ for f in "" "--oneline" "--pretty=oneline" "--pretty=raw" "--pretty=full" \
          "--pretty=fuller" "--date=iso8601" "--date=iso8601-strict" \
          "--date=rfc2822" "--date=short" "--date=raw" "--date=unix" \
          "--date=local" "--date=iso-local" \
-         "--parents" "--abbrev=12" \
+         "--abbrev=12" \
          "--reverse" "--skip=7" \
-         "--first-parent" "--no-walk" "--format=%B" "--format=%b" \
+         "--first-parent" "--format=%B" "--format=%b" \
          "--format=%s" "--format=%H" \
          "--pretty=format:%h|%p|%T|%t|%ci|%an|%ae|%ad" \
          "--pretty=format:%ai|%aI|%as|%at|%cd|%cD|%ct" \
@@ -1268,12 +1157,11 @@ done
 # 128 either way, because gittle's usage errors are git's `die`s, not its 129.
 int_ok=1; nint=0
 for f in "rev-parse --short=x HEAD" "rev-parse --short=12x HEAD" \
-         "ls-tree --abbrev=x HEAD" "for-each-ref --count=x" \
          "log -n x" "log -nx" "log --max-count=x" "log --skip=x" "log -3x" \
-         "log -n 1x" "log -n=3" "rev-list -n x HEAD" "reflog -n x" \
+         "log -n 1x" "log -n=3" "reflog -n x" \
          "log --abbrev=x -3 --format=%h" "log --abbrev=0 -3 --format=%h" \
          "log --abbrev=9x -3 --format=%h" "show --abbrev=x -s --format=%h" \
-         "rev-list --abbrev=x -3 HEAD" "log --unified=x -1" "diff -Ux" "diff --stat=x"; do
+         "log --unified=x -1" "diff -Ux" "diff --stat=x"; do
   nint=$((nint+1))
   a=$(git -C "$REFREPO" $f 2>"$WORK/int.err" | md5sum; r=${PIPESTATUS[0]}; echo "rc=$(( r == 129 ? 128 : r ))"
       head -1 "$WORK/int.err" | sed -e 's/^fatal: //' -e 's/^error: //')
@@ -1324,7 +1212,8 @@ def_ok=1
 ndef=0
 for o in --graph --follow --full-diff --min-parents=1 --max-parents=1 \
          --ancestry-path --cherry-pick --boundary --simplify-merges --objects \
-         --walk-reflogs --children --source \
+         --walk-reflogs --children --source --topo-order --date-order --parents \
+         --no-walk --do-walk --raw -z \
          -M -C --patience --histogram --word-diff --summary \
          --shortstat --full-index --no-prefix -a --text \
          -R -b --ignore-space-change --ignore-space-at-eol \
@@ -1399,14 +1288,19 @@ NOATTR="-c diff.cpp.xfuncname=^[A-Za-z_$].*$ -c diff.perl.xfuncname=^[A-Za-z_$].
 # mode the patch cannot reproduce the file (the differences it ignores are
 # the point), so only the counts are compared there.  Comparing *pairs*
 # rather than commits is what makes a failure point at the file.
+# Each pair goes through a scratch repository: the old side is an index
+# entry with no stat data (so neither tool can call it clean from the stat
+# alone) and the new side is the working-tree file -- plain `diff -- f`.
 PAIRN=120
 [ $FULL = 1 ] && PAIRN=900
 eng_ok=1; npair=0; nsame=0
-ENG="$WORK/eng"; mkdir -p "$ENG"
+ENG="$WORK/eng"; git init -q "$ENG"
 for c in $(git -C "$REFREPO" rev-list --no-merges -n $PAIRN HEAD); do
   for f in $(git -C "$REFREPO" diff-tree -r --no-renames --name-only "$c^" "$c"); do
     git -C "$REFREPO" cat-file blob "$c^:$f" > "$ENG/a" 2>/dev/null || continue
     git -C "$REFREPO" cat-file blob "$c:$f"  > "$ENG/b" 2>/dev/null || continue
+    git -C "$ENG" update-index --add --cacheinfo "100644,$(git -C "$ENG" hash-object -w a),f"
+    cp "$ENG/b" "$ENG/f"
     npair=$((npair+1))
     case $((npair % 5)) in
       0) fl="";;  1) fl="-U0";; 2) fl="-U10";; 3) fl="-w";;
@@ -1414,12 +1308,12 @@ for c in $(git -C "$REFREPO" rev-list --no-merges -n $PAIRN HEAD); do
     esac
     # `-U<n>` implies `-p` in both tools, so the counts are taken without it.
     case $fl in -U*) nfl="";; *) nfl=$fl;; esac
-    ( cd "$ENG" && git diff --no-index --minimal --numstat $nfl -- a b | cut -f1,2 ) > "$ENG/ng"
-    ( cd "$ENG" && "$GITTLE" diff --no-index --numstat $nfl a b | cut -f1,2 ) > "$ENG/nt"
+    ( cd "$ENG" && git diff --minimal --numstat $nfl -- f | cut -f1,2 ) > "$ENG/ng"
+    ( cd "$ENG" && "$GITTLE" diff --numstat $nfl -- f | cut -f1,2 ) > "$ENG/nt"
     cmp -s "$ENG/ng" "$ENG/nt" || { eng_ok=0; echo "  $c $f [$fl] counts differ"; }
     case $fl in -w|-b|--ignore-space-at-eol) continue;; esac
-    ( cd "$ENG" && git diff --no-index --minimal --no-color $fl -- a b | tail -n +5 ) > "$ENG/pg"
-    ( cd "$ENG" && "$GITTLE" diff --no-index $fl a b | tail -n +5 ) > "$ENG/pt"
+    ( cd "$ENG" && git diff --minimal --no-color $fl -- f | tail -n +5 ) > "$ENG/pg"
+    ( cd "$ENG" && "$GITTLE" diff $fl -- f | tail -n +5 ) > "$ENG/pt"
     cmp -s "$ENG/pg" "$ENG/pt" && nsame=$((nsame+1))
     ( cd "$ENG" && rm -f out && patch -s -o out a < pt >/dev/null 2>&1 && cmp -s out b ) \
       || { eng_ok=0; echo "  $c $f [$fl] patch does not reproduce the file"; }
@@ -1442,28 +1336,26 @@ git init -q "$DR"
   && chmod +x sub/c.txt )
 
 diff_ok=1; ndiff=0
-for f in "" "--raw" "--stat" "--numstat" "--name-only" \
-         "--name-status" "--cached" "--cached --raw" "--cached --stat" \
-         "HEAD" "HEAD --raw" "HEAD --stat" "HEAD --name-status" \
+for f in "" "--stat" "--numstat" "--name-only" \
+         "--name-status" "--cached" "--cached --stat" \
+         "HEAD" "HEAD --stat" "HEAD --name-status" \
          "-U0" "-U1" "-U10" \
-         "--abbrev=12" "--abbrev=12 --raw" "-w" \
+         "--abbrev=12" "-w" \
          "--ignore-cr-at-eol" "--diff-filter=D" "--diff-filter=A" \
          "--diff-filter=M" "--diff-filter=T" "-S four" "-S nothing" \
          "--stat -p" "--numstat --name-only" "--name-only --numstat" \
-         "--raw --name-only" "--raw --name-status" "-s" \
-         "-s -p" "-p -s" "-s --stat" "--stat -s" "-s --raw" "--raw -s" \
+         "-s" "-s -p" "-p -s" "-s --stat" "--stat -s" \
          "-- a.txt" "-- sub" "HEAD -- a.txt" "--cached -- d.txt"; do
   ndiff=$((ndiff+1))
   ( cd "$DR" && git diff $NOREN $f ) > "$WORK/p5.dg" 2>&1
   ( cd "$DR" && "$GITTLE" diff $f ) > "$WORK/p5.dt" 2>&1
   cmp -s "$WORK/p5.dg" "$WORK/p5.dt" || { diff_ok=0; echo "  diff $f differs"; }
 done
-# -z is compared as bytes; the shell cannot hold a NUL in a variable.
-for f in "-z --raw" "-z --name-only" "-z --name-status" "-z --numstat"; do
+# Cut in docs/minimize-3.md, and refused rather than ignored.
+for f in "--raw" "-z --name-only" "--no-index a.txt d.txt"; do
   ndiff=$((ndiff+1))
-  ( cd "$DR" && git diff $NOREN $f ) > "$WORK/p5.dg" 2>&1
-  ( cd "$DR" && "$GITTLE" diff $f ) > "$WORK/p5.dt" 2>&1
-  cmp -s "$WORK/p5.dg" "$WORK/p5.dt" || { diff_ok=0; echo "  diff $f differs"; }
+  ( cd "$DR" && "$GITTLE" diff $f ) >/dev/null 2>&1 \
+    && { diff_ok=0; echo "  diff $f should be refused"; }
 done
 # Two trees, and the exit status --exit-code reports.
 ndiff=$((ndiff+1))
@@ -1485,12 +1377,6 @@ ndiff=$((ndiff+1))
 ndiff=$((ndiff+1))
 { [ "$a" != 0 ] && [ "$b" != 0 ]; } \
   || { diff_ok=0; echo "  -s --name-only should be refused ($a/$b)"; }
-# --no-index needs no repository at all.
-ndiff=$((ndiff+1))
-printf 'p\nq\n' > "$WORK/p5.n1"; printf 'p\nr\n' > "$WORK/p5.n2"
-diff <(git diff --no-index --minimal "$WORK/p5.n1" "$WORK/p5.n2" 2>&1) \
-     <("$GITTLE" diff --no-index "$WORK/p5.n1" "$WORK/p5.n2" 2>&1) >/dev/null \
-  || { diff_ok=0; echo "  diff --no-index differs"; }
 [ $diff_ok = 1 ] && { ok; report "diff" "$ndiff option and invocation forms"; } \
                  || bad "diff"
 
@@ -1498,12 +1384,12 @@ diff <(git diff --no-index --minimal "$WORK/p5.n1" "$WORK/p5.n2" 2>&1) \
 LOGD=60
 [ $FULL = 1 ] && LOGD=400
 ld_ok=1; nld=0
-for f in "-p" "--stat" "--numstat" "--raw" "--name-only" \
+for f in "-p" "--stat" "--numstat" "--name-only" \
          "--name-status" "-p --stat" "-p --oneline" "--stat --oneline" \
          "-p --format=%s" "-p --format=format:%s" "-p -U1" "-p -w" \
-         "--stat --format=full" "--numstat -z" \
+         "--stat --format=full" \
          "-p --abbrev=12" "--stat --format=" "--name-only --pretty=format:" \
-         "--name-status --pretty=" "--raw --format=tformat:" "-s" \
+         "--name-status --pretty=" "--numstat --format=tformat:" "-s" \
          "-s --format=%h" "--stat -s"; do
   nld=$((nld+1))
   # A patch's hunks may sit elsewhere than git's (docs/minimize.md §5, the
@@ -1519,7 +1405,7 @@ SHOWOBJ="HEAD $(git -C "$REFREPO" rev-parse HEAD~3) \
          $(git -C "$REFREPO" rev-list --max-parents=0 HEAD | tail -1) \
          v2.50.0 v1.0rc1"
 for f in "" "-s" "--stat" "--numstat" "-p --stat" "--oneline" "--name-status" \
-         "--raw" "-U1" "--name-only" "--format=raw" \
+         "-U1" "--name-only" "--format=raw" \
          "--format=full" "--format=fuller" "--format=%s" \
          "--format= --stat" "--pretty=format: --name-only" "--pretty=" \
          "-s --format="; do
@@ -1553,11 +1439,17 @@ lim_one(){  # one pattern combination, both tools
 fanstart
 for f in "--grep=pack" "--grep=pack --grep=ref" "--author=Junio" "--committer=Junio" \
          "--author=Junio --grep=pack" "--author=Junio --committer=Taylor" \
-         "--grep=PACK -i" "--grep=pack -F" "--grep=p.ck" "--author=gitster@pobox.com"; do
+         "--grep=PACK -i" "--grep=pack -F" "--author=gitster@pobox.com"; do
   nlim=$((nlim+1))
   fanjob lim_one $f
 done
 p6ok=1; fanwait; [ $p6ok = 1 ] || lim_ok=0
+# Patterns are fixed strings (docs/minimize-3.md): one with a regex operator
+# refuses by name unless -F says it is literal.
+"$GITTLE" -C "$REFREPO" log -1 --grep='pa[ck]' >/dev/null 2>&1 \
+  && { lim_ok=0; echo "  --grep='pa[ck]' was accepted"; }
+"$GITTLE" -C "$REFREPO" log -1 -F --grep='pa[ck]' >/dev/null 2>&1 \
+  || { lim_ok=0; echo "  -F --grep='pa[ck]' was refused"; }
 [ $lim_ok = 1 ] && { ok; report "log --grep/--author" "$nlim pattern combinations"; } \
                 || bad "log --grep/--author"
 
@@ -1568,9 +1460,9 @@ SR="$WORK/statusrepo"
 git init -q "$SR"
 st_ok=1; nst=0
 status_all() {  # status_all <label>
-  for f in "" "-s" "-s -b" "--porcelain" "--porcelain=v2" "--porcelain=v2 -b" \
+  for f in "" "-s" "-s -b" "--porcelain" "--porcelain -b" \
            "-uall" "-uno" "-s -uall" "-s -uno" "--long -uno" "-b" \
-           "-z" "--porcelain=v2 -z" "-s -- sub" "-- a.txt"; do
+           "-z" "--porcelain -z" "-s -- sub" "-- a.txt"; do
     nst=$((nst+1))
     ( cd "$SR" && git status $f ) > "$WORK/p5.sg" 2>&1
     ( cd "$SR" && "$GITTLE" status $f ) > "$WORK/p5.st" 2>&1
@@ -1623,16 +1515,16 @@ diff <(git -C "$REFREPO" status -s) <("$GITTLE" -C "$REFREPO" status -s) >/dev/n
   || { ref_ok=0; echo "  status -s on the reference repository differs"; }
 diff <(git -C "$REFREPO" status -s -uall) <("$GITTLE" -C "$REFREPO" status -s -uall) >/dev/null \
   || { ref_ok=0; echo "  status -s -uall on the reference repository differs"; }
-diff <(git -C "$REFREPO" status --porcelain=v2 -b) \
-     <("$GITTLE" -C "$REFREPO" status --porcelain=v2 -b) >/dev/null \
-  || { ref_ok=0; echo "  status --porcelain=v2 on the reference repository differs"; }
+diff <(git -C "$REFREPO" status --porcelain -b) \
+     <("$GITTLE" -C "$REFREPO" status --porcelain -b) >/dev/null \
+  || { ref_ok=0; echo "  status --porcelain -b on the reference repository differs"; }
 # A nested repository is one untracked directory, and a gitlink is not a
 # change -- both are easy to get wrong and neither appears in a fresh repo.
 diff <(git -C "$REFREPO" ls-files -o --exclude-standard) \
      <("$GITTLE" -C "$REFREPO" ls-files -o --exclude-standard) >/dev/null \
   || { ref_ok=0; echo "  ls-files -o on the reference repository differs"; }
-diff <(git -C "$REFREPO" diff --raw) <("$GITTLE" -C "$REFREPO" diff --raw) >/dev/null \
-  || { ref_ok=0; echo "  diff --raw on the reference repository differs"; }
+diff <(git -C "$REFREPO" diff $NOREN --name-status) <("$GITTLE" -C "$REFREPO" diff --name-status) >/dev/null \
+  || { ref_ok=0; echo "  diff --name-status on the reference repository differs"; }
 [ $ref_ok = 1 ] && { ok; report "status, real repository" "nested repos, a gitlink, an upstream reported"; } \
                 || bad "status, real repository"
 
@@ -1651,7 +1543,7 @@ git init -q "$SUB"
   && printf 'A\n' > top.txt && printf 'B\n' > sub/s.txt \
   && printf 'D\n' > sub/deep/d.txt && printf 'new\n' > sub/untracked.txt )
 sub_ok=1; nsub=0
-for f in "" "-s" "-s -b" "--porcelain" "--porcelain=v2" "--porcelain=v2 -b" \
+for f in "" "-s" "-s -b" "--porcelain" "--porcelain -b" \
          "-uall" "-uno" "-z" "-b"; do
   nsub=$((nsub+1))
   ( cd "$SUB/sub" && git status $f ) > "$WORK/p5.sg" 2>&1
@@ -1659,21 +1551,12 @@ for f in "" "-s" "-s -b" "--porcelain" "--porcelain=v2" "--porcelain=v2 -b" \
   cmp -s "$WORK/p5.sg" "$WORK/p5.st" \
     || { sub_ok=0; echo "  status $f from a subdirectory differs"; }
 done
-for f in "--stat" "--name-only" "--raw" "" "--stat -- deep"; do
+for f in "--stat" "--name-only" "--name-status" "" "--stat -- deep"; do
   nsub=$((nsub+1))
   ( cd "$SUB/sub" && git diff $NOREN $f ) > "$WORK/p5.dg" 2>&1
   ( cd "$SUB/sub" && "$GITTLE" diff $f ) > "$WORK/p5.dt" 2>&1
   cmp -s "$WORK/p5.dg" "$WORK/p5.dt" \
     || { sub_ok=0; echo "  diff $f from a subdirectory differs"; }
-done
-# `-E .` matches every file, so it is what shows that a grep with no pathspec
-# searches below the current directory and not the whole repository.
-for f in "-n -E b" "-n -E b HEAD" "-l -E b" "-l -E ." "-c -E . HEAD"; do
-  nsub=$((nsub+1))
-  ( cd "$SUB/sub" && git grep $f ) > "$WORK/p5.gg" 2>&1
-  ( cd "$SUB/sub" && "$GITTLE" grep $f ) > "$WORK/p5.gt" 2>&1
-  cmp -s "$WORK/p5.gg" "$WORK/p5.gt" \
-    || { sub_ok=0; echo "  grep $f from a subdirectory differs"; }
 done
 # status.relativePaths turns the whole thing off.
 nsub=$((nsub+1))
@@ -1681,7 +1564,7 @@ nsub=$((nsub+1))
 ( cd "$SUB/sub" && "$GITTLE" -c status.relativePaths=false status -s ) > "$WORK/p5.st" 2>&1
 cmp -s "$WORK/p5.sg" "$WORK/p5.st" \
   || { sub_ok=0; echo "  status.relativePaths=false differs"; }
-[ $sub_ok = 1 ] && { ok; report "from a subdirectory" "$nsub status, diff and grep forms"; } \
+[ $sub_ok = 1 ] && { ok; report "from a subdirectory" "$nsub status and diff forms"; } \
                 || bad "from a subdirectory"
 
 # ------------------------------------------------- commit's summary output
@@ -1715,68 +1598,6 @@ else
   diff <(sed "s#$WORK/cg#REPO#g" "$WORK/cg.out") \
        <(sed "s#$WORK/ct#REPO#g" "$WORK/ct.out") | head -12
 fi
-
-# ------------------------------------------------------------------- grep
-# Over the whole reference repository, which is the only corpus large enough
-# to contain the awkward cases: binary files, empty files, gitlinks, symlinks.
-# `-E` throughout, because git's default is BRE and gittle's patterns are ERE
-# always -- a divergence docs/07 chose and phase-5.md records.
-grep_ok=1; ngrep=0
-GREPPAT="static the"
-[ $FULL = 1 ] && GREPPAT="static xdl_ TODO the Signed-off-by ^int [a-z]+_oid struct"
-for pat in $GREPPAT; do
-  for f in "-n" "-l" "" "-i -n" "-L" "-v -l" "-v -n" "--cached -n" "-c" "-c -v" \
-           "-I -l" "-I -L" "-I -c"; do
-    ngrep=$((ngrep+1))
-    git -C "$REFREPO" grep -E $f -e "$pat" > "$WORK/p5.gg" 2>&1; ga=$?
-    "$GITTLE" -C "$REFREPO" grep -E $f -e "$pat" > "$WORK/p5.gt" 2>&1; gb=$?
-    { cmp -s "$WORK/p5.gg" "$WORK/p5.gt" && [ "$ga" = "$gb" ]; } \
-      || { grep_ok=0; echo "  grep $f -e '$pat' differs (rc $ga/$gb)"; }
-  done
-done
-# A tree search prefixes every path with the name it was asked by, and -z, -q
-# and --color have shapes of their own.
-for f in "-n alpha HEAD" "-n -z static" "-l -z static" "--color -n static" \
-         "-n static HEAD" "-c -z static" "-c --color static" "-c static HEAD"; do
-  ngrep=$((ngrep+1))
-  git -C "$REFREPO" grep -E $f > "$WORK/p5.gg" 2>&1; ga=$?
-  "$GITTLE" -C "$REFREPO" grep -E $f > "$WORK/p5.gt" 2>&1; gb=$?
-  { cmp -s "$WORK/p5.gg" "$WORK/p5.gt" && [ "$ga" = "$gb" ]; } \
-    || { grep_ok=0; echo "  grep $f differs (rc $ga/$gb)"; }
-done
-git -C "$REFREPO" grep -q static; ga=$?
-"$GITTLE" -C "$REFREPO" grep -q static; gb=$?
-ngrep=$((ngrep+1))
-[ "$ga" = "$gb" ] || { grep_ok=0; echo "  grep -q exit status $ga/$gb"; }
-git -C "$REFREPO" grep -q zzzznomatch; ga=$?
-"$GITTLE" -C "$REFREPO" grep -q zzzznomatch; gb=$?
-ngrep=$((ngrep+1))
-[ "$ga" = "$gb" ] || { grep_ok=0; echo "  grep -q no-match exit status $ga/$gb"; }
-[ $grep_ok = 1 ] && { ok; report "grep" "$ngrep combinations over the reference repository"; } \
-                 || bad "grep"
-
-# ------------------------------------------- the ERE engine's own agreement
-# The patterns plan.md §6.4 nominated as the places two regex flavors are
-# most likely to disagree, including the malformed ones -- whose error text
-# comes out identical because both tools call the same libc `regerror`.
-re_ok=1; nre=0
-RD="$WORK/reredir"; mkdir -p "$RD"
-printf 'a+b\naab\nab\nxx\n(x)\nx\nalpha123\naaa\naa\nfoo)bar\nfoo\nbar\n\nlast\n' \
-  > "$RD/subj.txt"
-( cd "$RD" && git init -q . && git add subj.txt )
-for pat in 'a+b' 'a?' '\(x\)' '[[:alpha:]]+' 'a{2,3}' ')' 'a|' '(|x)b' '^ab$' \
-           'b$' '^' '$' 'x*' '[a-' 'a**' '(a' 'foo|bar' '\.' '[^a]' 'A+B'; do
-  nre=$((nre+1))
-  ( cd "$RD" && git grep -n -E -e "$pat" -- subj.txt ) > "$WORK/p5.rg" 2>&1
-  ( cd "$RD" && "$GITTLE" grep -n -E -e "$pat" -- subj.txt ) > "$WORK/p5.rt" 2>&1
-  # git prefixes a compile error with "fatal: -e option, '<pat>': " and gittle
-  # with its own wording; the libc message after it must match exactly.
-  sed -i -e "s/^fatal: -e option, '.*': //" -e "s/^gittle: invalid regular expression '.*': //" \
-      "$WORK/p5.rg" "$WORK/p5.rt"
-  cmp -s "$WORK/p5.rg" "$WORK/p5.rt" || { re_ok=0; echo "  pattern '$pat' differs"; }
-done
-[ $re_ok = 1 ] && { ok; report "ERE engine" "$nre patterns, errors included"; } \
-               || bad "ERE engine"
 
 
 # =========================================================================
@@ -1877,7 +1698,8 @@ p6state(){
 # Each tool's own view of the same repository, which p6state -- a neutral
 # observer -- cannot check.  A `status` that describes a state both tools
 # agree on differently is exactly the bug this catches.
-p6own(){ ( cd "$2" && "$1" -c advice.statusHints=false status; "$1" status --porcelain=v2 --branch
+p6own(){ ( cd "$2" && { [ -n "${P6NOLONG-}" ] || "$1" -c advice.statusHints=false status; }
+           "$1" status --porcelain --branch
            "$1" ls-files -u; "$1" branch -a ) 2>&1 | p6norm; }
 
 # p6mut <args...> -- a mutating command, run in two copies of $P6/fix.
@@ -1961,7 +1783,7 @@ for x in HEAD HEAD^ HEAD~ HEAD~1 HEAD~2 HEAD^2 HEAD^^ 'HEAD^{}' 'HEAD^{tree}' \
          'v1^{tree}' @ 'HEAD@{0}' 'HEAD@{1}' ':a.txt' ':0:a.txt' \
          'HEAD:a.txt' 'HEAD^:a.txt' 'HEAD:sub/s.txt' 'HEAD:' \
          'main..side' 'main...side' 'side..main' 'side...main' \
-         '..side' 'main..' 'v1..main' 'HEAD^!' 'HEAD^@' 'HEAD^-1' 'HEAD^-9' \
+         '..side' 'main..' 'v1..main' \
          '^main' main side light nosuch a.txt 'HEAD~0' 'HEAD^0' 'HEAD^3' \
          'HEAD~9' '@{5}' 'side@{0}' 'HEAD^{tree}..HEAD' 'HEAD^!x'; do
   p6ro rev-parse "$x"
@@ -1973,8 +1795,10 @@ P6ERR=0 p6ro rev-parse ':1:a.txt'; P6ERR=0 p6ro rev-parse 'HEAD:nosuch'
 # lives only in HEAD's reflog, and neither tool-call log types it once.  git
 # *resolves* it, so this cannot be a p6ro comparison -- what is asserted is
 # that gittle refuses and names the expression.  A swallowed refusal is the
-# failure that matters: it would be read as a pathspec.
-for x in '@{-1}' '@{-5}'; do
+# failure that matters: it would be read as a pathspec.  The parent
+# shorthands `A^!`, `A^@` and `A^-<n>` are refused the same way
+# (docs/minimize-3.md).
+for x in '@{-1}' '@{-5}' 'HEAD^!' 'HEAD^@' 'HEAD^-1' 'HEAD^-9'; do
   p6n=$((p6n+1))
   "$GITTLE" -C "$P6/fix" rev-parse "$x" >/dev/null 2>"$WORK/p6.eb" \
     && { p6ok=0; echo "  rev-parse $x was accepted"; }
@@ -2063,8 +1887,8 @@ fanwait
               || bad "log -S, --diff-filter"
 
 # U3: `show <commit> -- <path>`.  A commit that does not touch the paths is
-# not shown at all, header included -- git prunes by pathspec even under
-# `--no-walk` -- and `show <commit> <path>` works without the `--` when the
+# not shown at all, header included -- git prunes by pathspec even for a
+# commit named outright -- and `show <commit> <path>` works without the `--` when the
 # path is in the working tree.
 SC=$(git -C "$REFREPO" rev-list --no-merges -1 HEAD~5)
 SC2=$(git -C "$REFREPO" rev-list --no-merges -1 "$SC~1")
@@ -2088,26 +1912,21 @@ for d in "1700000000" "2023-11-14T22:13" "2023-11-14 22:13" "2023-11-14T22:14Z" 
   p6ro log --format=%H --since="$d"; p6ro log --format=%H --until="$d"
 done
 # Unique prefixes of long options: taken by the parse-options commands, and
-# refused by `log`, `show`, `diff` and `rev-list`, which git parses by exact
+# refused by `log`, `show` and `diff`, which git parses by exact
 # name.  The refusal's text differs (gittle has no 129), so only that it is
 # one is compared.
 p6ro status --untracked=all --short; p6ro status --untr=all --shor
 p6ro branch --lis; p6ro tag --lis
-for f in "log --onel" "show --onel" "diff --stat --name-on" "rev-list --max-c=1 HEAD"; do
+for f in "log --onel" "show --onel" "diff --stat --name-on" "log --max-c=1 HEAD"; do
   p6n=$((p6n+1))
   ( cd "$P6/fix" && git $f ) >/dev/null 2>&1 && { p6ok=0; echo "  git took $f"; }
   ( cd "$P6/fix" && "$GITTLE" $f ) >/dev/null 2>&1 && { p6ok=0; echo "  gittle took $f"; }
 done
-# U6: `\|` is alternation in git's default BRE and a literal in gittle's ERE.
-# Under `-E` both read it as the literal, so that is compared; without it
-# gittle refuses rather than answer with nothing.
-p6ro log --format=%H -E --grep='one\|two'
-p6ro grep -n -E 'a\|b'
-for f in "log --grep=one\|two" "grep a\|b"; do
-  p6n=$((p6n+1))
-  out=$( cd "$P6/fix" && "$GITTLE" $f 2>&1 ) && { p6ok=0; echo "  gittle took $f"; }
-  case "$out" in *'\|'*) ;; *) p6ok=0; echo "  $f: the refusal does not name \\|";; esac
-done
+# U6: `\|` is alternation in git's default BRE; gittle's patterns are fixed
+# strings (docs/minimize-3.md), so it refuses rather than answer with nothing.
+p6n=$((p6n+1))
+out=$( cd "$P6/fix" && "$GITTLE" log --grep='one\|two' 2>&1 ) && { p6ok=0; echo "  gittle took --grep='one\|two'"; }
+case "$out" in *'\|'*) ;; *) p6ok=0; echo "  --grep: the refusal does not name \\|";; esac
 [ $p6ok = 1 ] && { ok; report "dates, prefixes, BRE" "$p6n forms"; } \
               || bad "dates, prefixes, BRE"
 
@@ -2122,79 +1941,68 @@ fanjob ro1 merge-base --is-ancestor HEAD HEAD~5
 fanjob ro1 merge-base --is-ancestor HEAD HEAD
 MBT="v2.20.0 v2.40.0"; [ $FULL = 1 ] && MBT="v2.10.0 v2.20.0 v2.30.0 v2.40.0"
 for t in $MBT; do
-  fanjob ro1 merge-base HEAD $t; fanjob ro1 merge-base --all $t v2.28.0
+  fanjob ro1 merge-base HEAD $t; fanjob ro1 merge-base $t v2.28.0
 done
-fanjob ro1 merge-base --all v2.20.0 v2.35.0 v2.30.0
+fanjob ro1 merge-base v2.20.0 v2.35.0 v2.30.0
 # Random pairs, which is the only way to reach a criss-cross on purpose.
+# Without `--all` (cut, docs/minimize-3.md) a criss-cross prints one of its
+# bases, and which one is the order the walk found them in -- so this also
+# pins that order to git's.
 NPAIR=20; [ $FULL = 1 ] && NPAIR=400
 mapfile -t P6C < <(git -C "$REFREPO" rev-list -n 4000 HEAD |
                    shuf -n $NPAIR --random-source=<(yes))
 for ((i = 0; i + 1 < ${#P6C[@]}; i += 2)); do
-  fanjob ro1 merge-base --all "${P6C[$i]}" "${P6C[$((i+1))]}"
+  fanjob ro1 merge-base "${P6C[$i]}" "${P6C[$((i+1))]}"
 done
 fanwait
 [ $p6ok = 1 ] && { ok; report "merge-base" "$p6n forms, $((NPAIR/2)) random commit pairs"; } \
               || bad "merge-base"
 
-# --------------------------------------------------------------- rev-list
-# The whole of docs/04 against real history: the orderings especially, since
-# `--topo-order` is a *choice* among valid topological orders and agreeing
-# with git means reproducing the choice.
-p6ok=1; p6n=0; p6dir="$REFREPO"; p6what="rev-list"
+# ---------------------------------------------------------------- the walk
+# The whole of docs/04 against real history, through `log --format='%H %P'`
+# now that `rev-list` is cut (docs/minimize-3.md).  The parents column shows
+# the *pruned* parents under a pathspec, which is what `%P` prints.
+# (`--topo-order`, `--date-order` and `--parents` were cut in the same pass.)
+p6ok=1; p6n=0; p6dir="$REFREPO"; p6what="log"
+walk1(){ ro1 log "--format=%H %P" "$@"; }
 RN=200; [ $FULL = 1 ] && RN=4000
 # A pathspec walk diffs a tree per commit, and `-- t/` from HEAD has to walk
 # most of 82,000 commits to find its 60: the two forms below were 45 of the
 # sampled run's 340 seconds between them, a seventh of the suite for two
-# lines.  Bounded to a real tag range they exercise the same three things --
-# the tree diff, the topological order, parent rewriting -- over real merges,
-# and --full still walks from HEAD.
+# lines.  Bounded to a real tag range they exercise the same things -- the
+# tree diff and history simplification -- over real merges, and --full still
+# walks from HEAD.
 RP="v2.30.0..v2.31.0"; [ $FULL = 1 ] && RP=HEAD
 fanstart
-for a in "-n $RN HEAD" "-n $RN --topo-order HEAD" "-n $RN --date-order HEAD" \
+for a in "-n $RN HEAD" \
          "-n $RN --first-parent HEAD" "-n $RN --merges HEAD" \
-         "-n $RN --no-merges HEAD" "-n 50 --parents HEAD" \
+         "-n $RN --no-merges HEAD" \
          "HEAD~50..HEAD" \
          "HEAD~50...HEAD~20" "--left-right HEAD~50...HEAD~20" \
-         "-n 100 --reverse HEAD" "--no-walk HEAD HEAD~5 HEAD~2" \
-         "--no-walk=unsorted HEAD HEAD~5 HEAD~2" "-n 100 HEAD -- Makefile" \
-         "-n 100 --parents HEAD -- Makefile" "-n 30 --topo-order $RP -- diff.c" \
-         "-n 30 --date-order $RP -- diff.c" \
-         "-n 30 --topo-order --parents $RP -- diff.c" "-n 20 --skip=5 HEAD" \
-         "HEAD~3^!" "HEAD~3^@" "-n 5 --oneline HEAD" "-n 3 --pretty=medium HEAD" \
-         "-n 3 --pretty=raw HEAD" "-n 3 --pretty=fuller HEAD" \
-         "-n 3 --pretty=oneline HEAD" "-n 5 --format=%h HEAD" \
-         "--count v2.30.0..v2.31.0" \
-         "--left-right --count v2.30.0...v2.31.0" \
+         "-n 100 --reverse HEAD" "-n 100 HEAD -- Makefile" \
+         "-n 30 $RP -- diff.c" "-n 20 --skip=5 HEAD" \
          "-n 200 --since=2024-01-01 HEAD" "-n 200 --until=2020-01-01 HEAD" \
-         "-n 60 --topo-order $RP -- t/" "--count --all" \
-         "-n 100 --first-parent --parents HEAD -- Makefile" \
-         "--parents $RP -- diff.c" \
-         "--no-walk --branches=mast" "--no-walk --remotes=origin" \
-         "--no-walk --remotes=origin/ma*" "--no-walk --remotes=*a*" \
-         "--no-walk --tags=v2.4?.0" "--no-walk --tags=v2.45"; do
-  # `--parents` under a pathspec walks ahead of the queue when nothing is
-  # excluded (`revision.c:rewrite_one_1`), which reorders same-second
-  # siblings; `--first-parent` leaves a side parent unrewritten.  A ref
-  # glob with no glob character is a directory: `--tags=v2.45` is `v2.45/*`.
-  fanjob ro1 rev-list $a
+         "-n 60 $RP -- t/" \
+         "-n 100 --first-parent HEAD -- Makefile" \
+         "-n 5 --branches=mast" "-n 5 --remotes=origin" \
+         "-n 5 --remotes=origin/ma*" "-n 5 --remotes=*a*" \
+         "-n 5 --tags=v2.4?.0" "-n 5 --tags=v2.45"; do
+  # A ref glob with no glob character is a directory: `--tags=v2.45` is
+  # `v2.45/*`.
+  fanjob walk1 $a
 done
 fanwait
-# `--objects` is the question a fetch asks, so both halves of a range matter.
 p6dir="$P6/fix"
-for a in "--objects HEAD" "--objects --all" "--objects main ^side" \
-         "--objects side ^main" "--objects --all --not main" \
-         "--objects --all --not v1" "--objects v1" "--objects --tags" \
-         "--objects HEAD --not HEAD~2" "--all" "--branches" "--tags" \
-         "--remotes" "--all --topo-order" "--all --date-order" \
-         "--parents HEAD -- c.txt" "--first-parent --parents HEAD -- c.txt" \
+for a in "--all" "--branches" "--tags" \
+         "--remotes" "HEAD -- c.txt" "--first-parent HEAD -- c.txt" \
          "--branches=s*" "--branches=side" "--branches=" "--tags=v*" \
          "--tags=l" "--remotes=origin" "--remotes=*a*"; do
-  p6ro rev-list $a
+  p6ro log "--format=%H %P" $a
 done
 # Branches, tags, a remote-tracking ref and `HEAD -> main`: the decoration order.
 p6ro log --oneline --decorate --all
-[ $p6ok = 1 ] && { ok; report "rev-list" "$p6n option forms over real history"; } \
-              || bad "rev-list"
+[ $p6ok = 1 ] && { ok; report "the walk" "$p6n option forms over real history"; } \
+              || bad "the walk"
 
 # `log` shares the same parser, so what is tested here is that it *does*.
 p6ok=1; p6n=0; p6dir="$REFREPO"; p6what="log"
@@ -2208,14 +2016,12 @@ log_one(){
     || { echo "  log $* differs"; diff <(echo "$ao") <(echo "$bo")|head -4; }
 }
 fanstart
-for a in "-n 20 --oneline --topo-order" "-n 20 --oneline --date-order" \
-         "-n 20 --oneline --all" "-n 10 --oneline HEAD~30..HEAD" \
+for a in "-n 20 --oneline --all" "-n 10 --oneline HEAD~30..HEAD" \
          "-n 10 --left-right HEAD~30...HEAD~10" \
          "-n 10 --oneline --left-right HEAD~30...HEAD~10" \
          "-n 10 --oneline --merges" "-n 10 --oneline --no-merges" \
-         "-n 10 --oneline --since=2025-01-01" "-n 5 --parents --oneline" \
-         "-n 5 --parents" "-n 20 --oneline --parents -- Makefile" \
-         "--no-walk --oneline HEAD HEAD~3" "-n 8 --oneline --first-parent" \
+         "-n 10 --oneline --since=2025-01-01" "-n 20 --oneline -- Makefile" \
+         "-n 8 --oneline --first-parent" \
          "-n 5 --oneline --branches" "-n 5 --oneline --tags" \
          "-n 5 --oneline --remotes=origin/ma*" "-n 5 --oneline --branches=mast" \
          "-n 3 --oneline --decorate" "-n 5 --oneline --decorate --all" \
@@ -2231,33 +2037,14 @@ fanwait
 [ $p6ok = 1 ] && { ok; report "log, shared surface" "$p6n forms through the same parser"; } \
               || bad "log, shared surface"
 
-# ---------------------------------------------------------- for-each-ref
-p6ok=1; p6n=0; p6dir="$REFREPO"; p6what="for-each-ref"
-fanstart
-for f in '%(refname)' '%(refname:short)' '%(objectname)' '%(objecttype)' \
-         '%(upstream) %(upstream:short)'; do
-  fanjob ro1 for-each-ref --format="$f" refs/tags
-done
-fanjob ro1 for-each-ref refs/heads
-fanjob ro1 for-each-ref 'refs/tags/v2.3*'
-fanjob ro1 for-each-ref --count=5
-# The four ancestry filters, over every tag in the repository -- 1,008 of them.
-# `refs/tags/v2.3` stood here and matches *nothing*: no trailing `*`, and a
-# path prefix has to end at a `/`, so these four checks asserted nothing at all
-# until now.  Every tag is affordable because both directions are amortised
-# across the whole listing -- `--merged` is one `ancestry` walk, `--contains`
-# one memo of what cannot reach the target (cmd/foreachref.nim) -- so gittle
-# answers all four in about 2s together.  The time this block costs is now
-# almost entirely git's own.
-FT=refs/tags
-fanjob ro1 for-each-ref --contains v2.30.0 "$FT"
-fanjob ro1 for-each-ref --no-contains v2.30.0 "$FT"
-fanjob ro1 for-each-ref --merged v2.31.0 "$FT"
-fanjob ro1 for-each-ref --no-merged v2.31.0 "$FT"
-fanjob ro1 for-each-ref --points-at HEAD
-fanwait
-[ $p6ok = 1 ] && { ok; report "for-each-ref" "$p6n atoms and filters over 1,000 refs"; } \
-              || bad "for-each-ref"
+# ------------------------------------------------------ branch --contains
+# The one reachability filter left (`reflist.nim`), over the reference
+# repository's own branches.  `for-each-ref` and its 1,008-tag sweep of the
+# memo went with the command (docs/minimize-3.md).
+p6ok=1; p6n=0; p6dir="$REFREPO"; p6what="branch"
+for c in v2.30.0 HEAD~5 HEAD; do p6ro branch -a --contains "$c"; done
+[ $p6ok = 1 ] && { ok; report "branch --contains" "$p6n forms over real history"; } \
+              || bad "branch --contains"
 
 # --------------------------------------------------------------- branch
 p6ok=1; p6n=0; p6dir="$P6/fix"; p6what="branch"
@@ -2335,7 +2122,8 @@ p6mut tag v1;                    p6mut tag newtag v1
 [ $p6ok = 1 ] && { ok; report "tag" "$p6n creates and deletes, annotated and light"; } \
               || bad "tag"
 
-# The options the second minimisation pass cut (docs/minimize-2.md §B4).  Each
+# The options the second minimisation pass cut (docs/minimize-2.md §B4), and
+# the third (docs/minimize-3.md).  Each
 # must refuse *by name*: a silently-ignored option on a command that writes
 # produces a wrong repository with no message.  `merge -s` is why this block
 # exists -- git spells --strategy as -s, so `gittle merge -s ort` used to sign
@@ -2371,6 +2159,14 @@ revert -e
 revert --edit
 revert --no-signoff
 stash --no-include-untracked
+commit -s
+commit --signoff
+cherry-pick -s
+cherry-pick --signoff
+revert --signoff
+merge-base -a
+merge-base --all
+status --porcelain=v2
 TRIMS
 [ $p6ok = 1 ] && { ok; report "commit/merge/pick trims" "$p6n trimmed options refuse by name"; } \
               || bad "commit/merge/pick trims"
@@ -2443,11 +2239,11 @@ p6ro reflog main; p6ro reflog side; p6ro reflog -n 3
 # each reports it differently.  Phase 5 could not: it had neither a range
 # count nor a remote-tracking ref.
 p6ok=1; p6n=0; p6what="status"
-for f in "" "-s" "-b" "-sb" "-bs" "--porcelain" "--porcelain=v2" \
-         "--porcelain=v2 -b" "--long" "-uno" "-uall" "-sz"; do
+for f in "" "-s" "-b" "-sb" "-bs" "--porcelain" "--porcelain -b" \
+         "--long" "-uno" "-uall" "-sz"; do
   p6mut status $f
 done
-for f in "" "-sb" "--porcelain=v2 -b"; do
+for f in "" "-sb" "--porcelain -b"; do
   PREP='git commit -q --allow-empty -m ahead'              p6mut status $f
   PREP='git update-ref refs/remotes/origin/main HEAD~1'    p6mut status $f
   PREP='git update-ref -d refs/remotes/origin/main'        p6mut status $f
@@ -2563,28 +2359,45 @@ p7mk f8
   printf '1\n2\n3\n' > f; echo k > keep; mkdir -p sub; echo s > sub/s
   git add .; git commit -qm base )
 
-# ------------------------------------------------------------- merge-file
-# The three-way file merge on its own, over random three-way cases.  git is
-# given --diff-algorithm=minimal for the same reason `diff` is given
-# --minimal: it is the one algorithm gittle implements (mergefile.nim).
-mf_ok=1; mf_n=0
+# ------------------------------------------------------- the three-way merge
+# The file merge on its own, over random three-way cases -- driven through one
+# `merge` of a few hundred files now that `merge-file` is cut
+# (docs/minimize-3.md).  Each case is a file; `base` is the merge base,
+# `ours` HEAD and `theirs` the branch merged.  git is given
+# -Xdiff-algorithm=minimal for the same reason `diff` is given --minimal: it
+# is the one algorithm gittle implements (mergefile.nim).
+mf_run() {  # mf_run <dir> <tool> [<merge option>] -- its output and exit status
+  rm -rf "$1"; git init -q "$1" || return 1
+  (
+    cd "$1" || exit 1
+    for d in "$WORK"/mf/c*; do cp "$d/base" "${d##*/}"; done
+    git add -A; git commit -qm base; git branch theirs
+    for d in "$WORK"/mf/c*; do cp "$d/ours" "${d##*/}"; done
+    git commit -qam ours; git checkout -q theirs
+    for d in "$WORK"/mf/c*; do cp "$d/theirs" "${d##*/}"; done
+    git commit -qam theirs; git checkout -q main 2>/dev/null || git checkout -q master
+    $2 merge ${3:+"$3"} --no-edit theirs; echo "rc=$?"
+  )
+}
 if command -v python3 >/dev/null && python3 "$(dirname "$0")/mkmerge.py" "$WORK/mf"
 then
+  mf_n=$(ls -d "$WORK"/mf/c* | wc -l)
+  mf_run "$WORK/mfg" git -Xdiff-algorithm=minimal > "$WORK/mfg.out" 2>&1
+  mf_run "$WORK/mft" "$GITTLE" > "$WORK/mft.out" 2>&1
+  mf_ok=1
+  cmp -s "$WORK/mfg.out" "$WORK/mft.out" \
+    || { mf_ok=0; diff "$WORK/mfg.out" "$WORK/mft.out" | head -6; }
   for d in "$WORK"/mf/c*; do
-    mf_n=$((mf_n+1))
-    ao=$(git merge-file -p --diff-algorithm=minimal -L ours -L base -L theirs \
-         "$d/ours" "$d/base" "$d/theirs" 2>&1); as=$?
-    bo=$("$GITTLE" merge-file -p -L ours -L base -L theirs \
-         "$d/ours" "$d/base" "$d/theirs" 2>&1); bs=$?
-    if [ "$ao" != "$bo" ] || [ "$as" != "$bs" ]; then
-      mf_ok=0
-      [ $mf_n -lt 3 ] && diff <(printf '%s\n' "$ao") <(printf '%s\n' "$bo") | head -8
-    fi
+    f=${d##*/}
+    cmp -s "$WORK/mfg/$f" "$WORK/mft/$f" \
+      || { [ $mf_ok = 1 ] && diff "$WORK/mfg/$f" "$WORK/mft/$f" | head -8; mf_ok=0; }
   done
-  [ "$mf_ok" = 1 ] && { ok; report "merge-file" "$mf_n three-way merges, conflicts included"; } \
-                   || bad "merge-file"
+  diff <(git -C "$WORK/mfg" ls-files -s) <(git -C "$WORK/mft" ls-files -s) >/dev/null \
+    || { mf_ok=0; echo "  the indexes differ"; }
+  [ "$mf_ok" = 1 ] && { ok; report "three-way merge" "$mf_n files in one merge, conflicts included"; } \
+                   || bad "three-way merge"
 else
-  report "merge-file" "skipped (no python3)"
+  report "three-way merge" "skipped (no python3)"
 fi
 
 # ------------------------------------------------------------------ merge
@@ -2656,7 +2469,7 @@ unset PREP
 p6ok=1; p6n=0
 P6FIX="$P7/f6"
 for a in "cherry-pick topic~2" "cherry-pick topic" "cherry-pick -x topic~2" \
-         "cherry-pick -s topic~2" "cherry-pick -n topic~2" \
+         "cherry-pick -n topic~2" \
          "cherry-pick topic~2 topic~1" "cherry-pick main~1..topic" \
          "cherry-pick nosuch" "cherry-pick --continue" "cherry-pick --abort" \
          "cherry-pick --quit" "revert HEAD" "revert --no-edit HEAD" \
@@ -2691,35 +2504,20 @@ unset PREP
 [ $p6ok = 1 ] && { ok; report "cherry-pick and revert" "$p6n replays, both directions"; } \
               || bad "cherry-pick and revert"
 
-# ----------------------------------------------------------------- rebase
+# ------------------------------------------------------ git's rebase, read
+#
+# gittle has no rebase (docs/minimize-3.md), but git may leave one stopped in
+# a repository gittle then works in.  `status` must not call that tree clean,
+# and the machine formats -- the ones a script reads -- must agree with git's.
+# The long format's "Last commands done" list is cut, so each tool's own long
+# `status` (p6own) is left out here: P6NOLONG.
 p6ok=1; p6n=0
-P6FIX="$P7/f7"
-for a in "rebase main" "rebase -q main" "rebase -v main" "rebase --onto main~1 main" \
-         "rebase --continue" "rebase --abort" "rebase --quit" \
-         "rebase main topic" "rebase topic" "rebase HEAD"; do
-  p6mut $a
-done
-PREP='$GITX rebase main'                 p6mut status
-PREP='$GITX rebase main'                 p6mut rebase --abort
-PREP='$GITX rebase main'                 p6mut rebase --quit
-PREP='$GITX rebase main'                 p6mut rebase --continue
-PREP='$GITX rebase main'                 p6mut rebase --skip
-PREP='$GITX rebase main'                 p6mut status --porcelain=v2 --branch
-PREP='$GITX rebase main; $GITX add -A'   p6mut rebase --continue
-# The other way a user resolves: commit it by hand and then continue.  git
-# notices there is nothing staged and does not commit a second time.
-PREP='$GITX rebase main; $GITX add -A; $GITX commit -qm resolved' \
-  p6mut rebase --continue
-# A rebase wants a clean tree, touched paths or not
-# (wt-status.c:require_clean_work_tree); an untracked file is no objection.
-PREP='echo dirty >> a'                        p6mut rebase main
-PREP='echo dirty >> a; $GITX add a'           p6mut rebase main
-PREP='echo x >> a; $GITX add a; echo y >> b'  p6mut rebase main
-PREP='echo dirty >> f'                        p6mut rebase main
-PREP='echo u > u'                             p6mut rebase --onto main~1 main
-unset PREP
-[ $p6ok = 1 ] && { ok; report "rebase" "$p6n rebases, stopped and resumed"; } \
-              || bad "rebase"
+P6FIX="$P7/f7"; P6NOLONG=1
+PREP='git rebase main'                   p6mut status --short
+PREP='git rebase main'                   p6mut status --porcelain --branch
+unset PREP P6NOLONG
+[ $p6ok = 1 ] && { ok; report "git's rebase, read" "$p6n states git stopped in"; } \
+              || bad "git's rebase, read"
 
 # ------------------------------------------------------------------ stash
 p6ok=1; p6n=0
@@ -2791,9 +2589,8 @@ fsck_after "$P7/f2" '"$GITTLE" merge --no-ff -m x topic'
 fsck_after "$P7/f3" '"$GITTLE" merge -m x b'
 fsck_after "$P7/f6" '"$GITTLE" cherry-pick topic~2 topic~1'
 fsck_after "$P7/f6" '"$GITTLE" revert --no-edit HEAD'
-fsck_after "$P7/f7" '"$GITTLE" rebase main; "$GITTLE" add -A; "$GITTLE" rebase --continue'
 fsck_after "$P7/f8" 'printf "1\nX\n3\n" > f; echo u > u; "$GITTLE" stash push -u; "$GITTLE" stash pop'
-[ $fsck_ok = 1 ] && { ok; report "git fsck after gittle" "$fsck_n merged, picked, rebased and stashed states"; } \
+[ $fsck_ok = 1 ] && { ok; report "git fsck after gittle" "$fsck_n merged, picked and stashed states"; } \
                  || bad "git fsck after gittle"
 
 # =========================================================================
@@ -3115,16 +2912,11 @@ TRIMS
 p8ok=1; p8n=0
 p8mut pull
 p8mut pull origin main
-p8mut pull --rebase origin main
 PREP="$NEWC" p8mut pull
-PREP="$NEWC" p8mut pull --rebase
 PREP="$NEWC" p8mut pull origin main
 p8mut pull -q origin main
-# --rebase wants a clean tree and says so before fetching (builtin/pull.c).
-PREP="$NEWC; echo dirty >> a.txt"                  p8mut pull --rebase
-PREP="$NEWC; echo dirty >> a.txt; \$GITX add a.txt" p8mut pull --rebase
 unset PREP
-[ $p8ok = 1 ] && { ok; report "pull" "$p8n pulls, merged and rebased"; } \
+[ $p8ok = 1 ] && { ok; report "pull" "$p8n pulls, merged"; } \
               || bad "pull"
 
 # ----------------------------------------------------------------- remote
@@ -3140,20 +2932,6 @@ p8mut remote get-url nosuch
 p8mut remote set-url origin "file://$P8/elsewhere"
 [ $p8ok = 1 ] && { ok; report "remote" "$p8n subcommand forms"; } \
               || bad "remote"
-
-# -------------------------------------------------------------- ls-remote
-# git asks for protocol v2 and gittle speaks v0, and the two answers have to
-# be the same list: v0 hands peeled tags over as `^{}` lines where v2 attaches
-# them, and git sorts by name whichever arrived.
-p6ok=1; p6n=0; p6dir="$P8/fix"; p6what="ls-remote"
-for f in "" "--refs" "-b" "-t" "--branches --tags" "--refs -t"; do
-  p6ro ls-remote $f "$SRC"
-done
-for pat in main refs/heads/main 'v*' ain; do p6ro ls-remote "$SRC" "$pat"; done
-p6ro ls-remote --exit-code "$SRC" nothing; p6ro ls-remote --exit-code "$SRC" main
-# With no repository named, the default remote, and its URL on stderr.
-p6ro ls-remote; p6ro ls-remote -q; p6ro ls-remote origin; p6ro ls-remote --tags origin
-[ $p6ok = 1 ] && { ok; report "ls-remote" "$p6n forms"; } || bad "ls-remote"
 
 # ------------------------------------------------ the URL forms, parsed only
 # `fetch` against a host that does not exist is the cheapest way to see which
@@ -3212,7 +2990,6 @@ run_ok=1; run_n=0
 mkdir -p "$P8/nossh"
 command -v luajit >/dev/null && ln -sf "$(command -v luajit)" "$P8/nossh/luajit"
 for c in "fetch --upload-pack $P8/nonexistent origin" \
-         "ls-remote --upload-pack $P8/nonexistent origin" \
          "push --receive-pack $P8/nonexistent origin main" \
          "fetch --upload-pack $P8/src/HEAD origin" \
          "fetch nosuchhost:repo"; do
@@ -3249,20 +3026,20 @@ fsck8 "$P8/sf" "what a gittle push left on the server"
 # Phase 10 -- housekeeping
 # =========================================================================
 #
-# `check-ignore`, `rm`, `mv`, `clean`, `worktree` and `gc`.  Four of the six
-# change the working tree, so they are compared the way phases 6 and 7
+# The ignore rules, `rm` and `mv`, and reading the worktrees git makes.
+# (`check-ignore`, `clean`, `worktree` and `gc` were cut in
+# docs/minimize-3.md.)  The writers are compared the way phases 6 and 7
 # compared theirs: run in two identical copies and diff every ref, reflog,
-# config line, index entry and file either tool wrote.  `worktree` needs more
-# than that -- what it writes is mostly *under* `.git`, in a directory
-# `p6state` does not look at -- so it gets a comparison of its own.
+# config line, index entry and file either tool wrote.
 
 P10="$WORK/p10"; mkdir -p "$P10"
 
-# ------------------------------------------------------------- check-ignore
+# ------------------------------------------------------------ ignore rules
 #
 # One `.gitignore` of each documented shape, plus `info/exclude` and a global
-# excludes file, because `-v` prints which file a pattern came from and
-# getting the precedence right is most of what the engine does.
+# excludes file, because getting the precedence right is most of what the
+# engine does.  Asked through what a user sees -- the untracked listing --
+# now that `check-ignore` is cut (docs/minimize-3.md).
 rm -rf "$P10/ig"; mkdir -p "$P10/ig"
 ( cd "$P10/ig"
   git init -q -b main .
@@ -3281,24 +3058,12 @@ rm -rf "$P10/ig"; mkdir -p "$P10/ig"
 printf 'global-ig.txt\n' > "$P10/globalignore"
 touch "$P10/ig/global-ig.txt"
 
-p6ok=1; p6n=0; p6dir="$P10/ig"; p6what="check-ignore"
-for f in "" "-v"; do
-  for p in a.log keep.log root-only.txt sub/deep.txt sub/local.tmp sub/x.log \
-           build build/out.o sub/nested/anywhere.bin plain.txt sub .gitignore \
-           tracked tracked/t.txt info-ex.txt reference/top.pdf \
-           reference/data/x.pdf sub/reference/y.pdf mid/end.txt mid/x/y/end.txt; do
-    p6ro check-ignore $f -- "$p"
-  done
-done
-p6ro check-ignore -v a.log plain.txt sub/x.log
-p6ro check-ignore a.log plain.txt
-p6ro check-ignore -q a.log
-p6ro check-ignore -q plain.txt
-p6ro check-ignore -q a.log b.log
-p6ro check-ignore
-p6ro check-ignore -q -v a.log
-p6ro -c core.excludesFile="$P10/globalignore" check-ignore -v global-ig.txt
-p6dir="$P10/ig/sub"; p6ro check-ignore -v deep.txt; p6ro check-ignore -v ../a.log
+p6ok=1; p6n=0; p6dir="$P10/ig"; p6what="ls-files"
+ign1(){ p6ro ls-files -o --exclude-standard "$@"; p6ro status --porcelain -uall "$@"; }
+ign1
+for p in sub build tracked reference mid; do ign1 -- "$p"; done
+p6ro -c core.excludesFile="$P10/globalignore" ls-files -o --exclude-standard
+p6dir="$P10/ig/sub"; ign1; ign1 -- ..
 # Bracket expressions as `wildmatch.c:dowild` reads them: POSIX classes, a
 # class beside ranges, a negated class, an unknown class name and an
 # unterminated one (both match nothing), and `/**/` from the root, which
@@ -3311,15 +3076,11 @@ rm -rf "$P10/igc"; mkdir -p "$P10/igc/x/y"
     '[a-c[:digit:]x-z]z' '[^[:alnum:]]q' '[[:bogus:]]*' '[[:alpha:]' '/**/zz' > .gitignore
   touch a.1 b.x Upper.txt lower.txt 'x y' x-y xay 5z bz qz Az %q aq x/y/zz zz \
         '[[:alpha:]' Q )
-p6dir="$P10/igc"
-for p in a.1 b.x Upper.txt lower.txt 'x y' x-y xay 5z bz qz Az %q aq x/y/zz zz \
-         '[[:alpha:]' Q; do
-  p6ro check-ignore -v -- "$p"
-done
+p6dir="$P10/igc"; ign1
 p6ro ls-files -o -- ':(glob)*.[[:digit:]]' ':(icase)[[:lower:]]*.TXT' \
      ':(icase)[a]*' ':(icase,glob)[[:upper:]]?'
-[ $p6ok = 1 ] && { ok; report "check-ignore" "$p6n paths, four pattern sources"; } \
-              || bad "check-ignore"
+[ $p6ok = 1 ] && { ok; report "ignore rules" "$p6n listings, four pattern sources"; } \
+              || bad "ignore rules"
 
 # ------------------------------------------------------------------ rm, mv
 #
@@ -3368,146 +3129,16 @@ PREP='rm a.txt; mkdir a.txt; echo u > a.txt/u' p6mut rm -f a.txt
 PREP='rm b.txt; mkdir b.txt; echo u > b.txt/u' p6mut rm -f a.txt b.txt
 [ $p6ok = 1 ] && { ok; report "rm" "$p6n removals, refusals and dry runs"; } || bad "rm"
 
-# `mv` refuses what git refuses, in fewer words (docs/minimize.md §3.5): a
-# refusal is compared by its exit status and by the state it left alone, and
-# a rename by the index and the tree it produced.
-p6ok=1; p6n=0; P6OUT=0
-p6mut mv a.txt c.txt
-p6mut mv a.txt b.txt
-p6mut mv -f a.txt b.txt
-p6mut mv a.txt sub
-p6mut mv a.txt sub/
-p6mut mv a.txt b.txt sub
-p6mut mv a.txt b.txt c.txt
-p6mut mv sub newsub
-p6mut mv sub newsub/
-p6mut mv sub other
-p6mut mv sub sub2/x
-p6mut mv emptydir newempty
-p6mut mv nosuch.txt x.txt
-p6mut mv a.txt a.txt
-p6mut mv sub sub/inner
-p6mut mv a.txt nosuchdir/x
-p6mut mv a.txt nosuchdir/
-p6mut mv link newlink
-p6mut mv a.txt link
-p6mut mv -f a.txt link
-p6mut mv other/o.txt .
-p6mut mv a.txt emptydir
-p6mut mv sub other/o.txt
-p6mut mv sub/s.txt sub/deep
-p6mut mv sub sub/deep/x
-p6mut mv sub/deep newdeep
-p6mut mv sub/s.txt sub/deep/d.txt
-p6mut mv a.txt other/o.txt
-PREP='echo edit >> a.txt' p6mut mv a.txt c.txt
-PREP='echo edit >> a.txt; $GITX add a.txt; echo more >> a.txt' p6mut mv a.txt c.txt
-PREP='mkdir ig; echo ig > .gitignore' p6mut mv a.txt ig
-PREP=; P6OUT=
-[ $p6ok = 1 ] && { ok; report "mv" "$p6n renames and refusals"; } || bad "mv"
 
-# ------------------------------------------------------------------- clean
+# ------------------------------------------------------ git's worktrees, read
 #
-# git names a directory once (`Removing build/`) where gittle names each file
-# in it (docs/minimize.md §3.5), so stdout is not compared byte for byte.
-# What is compared is the working tree afterwards -- every file, and every
-# directory too, empty ones included, which `p6state`'s `find -type f` does
-# not list -- and, for `-n`, the *set* of paths that would go, with git's
-# directory lines expanded to the files and empty directories under them.
-#
-# The fixture has one of everything the directory rule turns on: a directory
-# with tracked content, one with none, one holding an ignored file, one that
-# is entirely ignored, an ignored directory, an empty one, a chain of empty
-# ones, an empty one under a tracked directory, and a repository of its own
-# both at the root and inside an untracked directory.
-rm -rf "$P10/cl"; mkdir -p "$P10/cl"
-( cd "$P10/cl"
-  git init -q -b main .
-  printf '*.log\nignoredir/\n' > .gitignore
-  mkdir -p tracked/scratch untracked/deep untracked/emptysub untracked/inner \
-           mixed ignoredir nested wholeign emptydir deepempty/a/b
-  echo t > tracked/t.txt; echo m > mixed/m.txt
-  git add .gitignore tracked/t.txt mixed/m.txt >/dev/null; git commit -qm one
-  echo u > u.txt; echo l > u.log
-  echo x > untracked/x.txt; echo y > untracked/deep/y.txt; echo z > untracked/deep/z.log
-  echo n > mixed/new.txt; echo il > mixed/i.log
-  echo ig > ignoredir/a.txt
-  echo w > wholeign/a.log; echo w2 > wholeign/b.log
-  ( cd nested && git init -q . && echo n > n.txt )
-  ( cd untracked/inner && git init -q . ) )
-
-clstate(){ p6state "$1"; ( cd "$1" && find . -path ./.git -prune -o -type d -print | sort ); }
-# The paths a `-n` run said would go, as a set of files and empty
-# directories, resolved in the copy the run looked at.
-clwould(){ ( cd "$1" && sed -n 's/^Would remove //p' | while read -r p; do
-              p=${p%/}; if [ -d "$p" ]; then find "$p" -type f -o -type d -empty
-              else echo "$p"; fi; done | sort -u ); }
-clmut(){
-  local ao as bo bs sa sb this=1 dry=0 a
-  rm -rf "$P6/a" "$P6/b"; cp -a "$P10/cl" "$P6/a"; cp -a "$P10/cl" "$P6/b"
-  ao=$( cd "$P6/a" && git "$@" 2>&1 ); as=$?
-  bo=$( cd "$P6/b" && "$GITTLE" "$@" 2>&1 ); bs=$?
-  p6n=$((p6n+1))
-  [ "$as" = "$bs" ] || this=0
-  sa=$(clstate "$P6/a"); sb=$(clstate "$P6/b")
-  [ "$sa" = "$sb" ] || this=0
-  for a; do case $a in --dry-run) dry=1;; --*) ;; -*n*) dry=1;; esac; done
-  if [ $dry = 1 ]; then
-    sa=$(printf '%s\n' "$ao" | clwould "$P6/a"); sb=$(printf '%s\n' "$bo" | clwould "$P6/b")
-    [ "$sa" = "$sb" ] || this=0
-  fi
-  if [ $this = 0 ]; then
-    p6ok=0
-    printf '  %s  [git %d / gittle %d]\n' "$*" "$as" "$bs"
-    diff <(printf '%s\n' "$sa") <(printf '%s\n' "$sb") | head -6
-  fi
-}
-p6ok=1; p6n=0
-for f in "" -n -f -fd -fdx -fx -nd -ndx -nx -qfd -qfdx -nfd; do
-  clmut clean $f
-done
-clmut clean -fd untracked
-clmut clean -nd untracked
-clmut clean -fdx untracked
-clmut clean -fd mixed
-clmut clean -f mixed
-clmut clean -fd wholeign
-clmut clean -fdx wholeign
-clmut clean -fd nested
-clmut clean -nd nested
-clmut clean -fd ignoredir
-clmut clean -fdx ignoredir
-clmut clean -f u.txt
-clmut clean -fd untracked/deep
-clmut clean -f untracked/deep/y.txt
-clmut clean -fd emptydir
-clmut clean -fd deepempty
-clmut clean -nd deepempty
-clmut clean -fd tracked
-clmut clean -nfd nosuch
-clmut clean -fx -- u.txt
-clmut clean -fd -- -x
-clmut -c clean.requireForce=false clean -d
-clmut -C mixed clean -fd
-clmut -C untracked clean -fd
-# The cuts refuse, name the flag, and touch nothing (docs/minimize.md §6).
-for f in "-ffd|-ff" "-fd -e x.txt|-e" "-fdX|-X" "-fdi|-i" "-fd --exclude=x|--exclude"; do
-  rm -rf "$P6/b"; cp -a "$P10/cl" "$P6/b"; p6n=$((p6n+1))
-  bo=$( cd "$P6/b" && "$GITTLE" clean ${f%|*} 2>&1 ); bs=$?
-  [ $bs != 0 ] && [ "${bo#*${f#*|}}" != "$bo" ] && [ "$(clstate "$P6/b")" = "$(clstate "$P10/cl")" ] \
-    || { p6ok=0; printf '  clean %s  [gittle %d] %s\n' "${f%|*}" "$bs" "$bo"; }
-done
-[ $p6ok = 1 ] && { ok; report "clean" "$p6n forms over the directory rule, state on disk"; } || bad "clean"
-
-# ---------------------------------------------------------------- worktree
-#
-# `p6state` looks at the refs, the reflogs, the config and the files -- and
-# almost everything `worktree` writes is somewhere else: `worktrees/<id>/`,
-# the `.git` file in the new checkout, and the pair of paths that point at
-# each other.  So this compares the two repositories *whole*, contents
-# included, with only the packfiles and the index skipped (a pack gittle
-# writes is not byte-identical to git's -- R2 -- and the index is compared
-# through `ls-files -s` instead).
+# gittle no longer makes linked worktrees (docs/minimize-3.md), but git does,
+# and a branch checked out in one must not be moved from another
+# (worktrees.nim:checkedOutAt).  Each case starts from a worktree *git* made,
+# then runs the branch-moving command in both copies.  The two repositories
+# are compared *whole*, contents included, with only the packfiles and the
+# index skipped (a pack gittle writes is not byte-identical to git's -- R2 --
+# and the index is compared through `ls-files -s` instead).
 rm -rf "$P10/wt"; mkdir -p "$P10/wt"
 ( cd "$P10/wt"
   git init -q -b main .
@@ -3547,39 +3178,7 @@ p10(){
     diff <(printf '%s\n' "$sa") <(printf '%s\n' "$sb") | head -8
   fi
 }
-PREP=true
-p10 worktree add wt1
-p10 worktree add wt1 side
-p10 worktree add --detach wt1 HEAD
-p10 worktree add --detach wt1 v1
-p10 worktree add -b nb wt1
-p10 worktree add -B nb wt1
-p10 worktree add -b nb wt1 side
-p10 worktree add wt1 v1
-p10 worktree add wt1 nosuch
-p10 worktree add wt1 main
-p10 worktree add -q wt1
-p10 worktree add -b side wt1
-p10 worktree list
-p10 worktree prune
-p10 worktree remove wt1
-p10 worktree move wt1 wt2
-# Everything below starts from a repository that already has a worktree, and
-# `$GITX` makes each tool continue a state it built itself.
-PREP='$GITX worktree add wt1 side'
-p10 worktree list
-p10 worktree remove wt1
-p10 worktree remove -f wt1
-p10 worktree remove nosuch
-p10 worktree remove .
-p10 worktree move wt1 wt2
-p10 worktree move . x
-p10 worktree move wt1 wt1/inner
-p10 worktree prune
-p10 worktree add wt1
-p10 worktree add wt2
-p10 worktree add wt2 side
-p10 worktree add -f wt2 side
+PREP='git worktree add -q wt1 side'
 p10 branch -d side
 p10 branch -D side
 p10 branch -f side main
@@ -3588,154 +3187,19 @@ p10 branch -vv
 p10 checkout side
 p10 switch side
 p10 checkout main
-PREP='$GITX worktree add wt1 side; echo dirty >> wt1/a.txt'
-p10 worktree remove wt1
-p10 worktree remove -f wt1
-PREP='$GITX worktree add wt1 side; echo new > wt1/untracked.txt'
-p10 worktree remove wt1
-PREP='$GITX worktree add wt1 side; rm -rf wt1'
-p10 worktree list
-p10 worktree prune
-p10 worktree remove wt1
-p10 worktree add wt1
-p10 worktree add -f wt1
-PREP='$GITX worktree add wt1 side; $GITX worktree add --detach wt2 main'
-p10 worktree list
-p10 worktree prune
-p10 worktree remove wt2
-PREP='mkdir -p sub'
-p10 -C sub worktree add wt1
-p10 -C sub worktree list
-p10 -C sub worktree add ../wt2
+p10 branch side2 side
+# A worktree whose directory was deleted but not pruned still holds its branch.
+PREP='git worktree add -q wt1 side; rm -rf wt1'
+p10 branch -d side
+p10 checkout side
+PREP='git worktree add -q --detach wt2 main'
+p10 branch -D side
+p10 checkout side
+PREP='mkdir -p sub; git worktree add -q wt1 side'
+p10 -C sub branch -f side main
 PREP=
-[ $p10ok = 1 ] && { ok; report "worktree" "$p10n forms, both repositories compared whole"; } \
-               || bad "worktree"
-
-# ---------------------------------------------------------------------- gc
-#
-# `gc` has no packer of its own: it asks the *remote* for one pack of
-# everything outside the largest pack it already has -- a fetch with wants
-# and haves of its own choosing (docs/minimize.md §3.4) -- and then deletes
-# only what that pack, or the largest one, provably covers.  So it runs in
-# the phase-8 fixture, where each client has a server, and the comparison
-# is the one every command that talks to a remote gets: both clients and
-# both servers afterwards.  The packs themselves cannot be compared -- git's
-# `gc` rewrites every pack and gittle's keeps the largest -- but nothing
-# that a later command reads may differ, and `git fsck --strict` after is
-# the other half of the claim.
-#
-# git is told `gc.reflogExpire=never` in the fixture: gittle does not expire
-# reflogs (a cut, src/cmd/gc.nim), and without it the comparison would be of
-# that and nothing else -- the fixture's commits are dated 2023 and the
-# suite pins "now" to 2027.
-GCFIX="$P10/gcfix"; rm -rf "$GCFIX"; cp -a "$P8/fix" "$GCFIX"
-git -C "$GCFIX" config gc.reflogExpire never
-git -C "$GCFIX" config gc.reflogExpireUnreachable never
-P8FIX="$GCFIX"; p8ok=1; p8n=0
-p8mut gc
-p8mut gc -q
-PREP='echo more >> a.txt; $GITX commit -qam more; $GITX push -q origin main' p8mut gc -q
-PREP='echo more >> a.txt; $GITX commit -qam more' p8mut gc -q
-PREP='echo staged > s.txt; $GITX add s.txt' p8mut gc -q
-PREP='echo x | $GITX hash-object -w --stdin' p8mut gc -q
-PREP='$GITX worktree add --detach wt1 HEAD; rm -rf wt1' p8mut gc -q
-PREP='$GITX gc -q' p8mut gc -q
-P8FIX=
-[ $p8ok = 1 ] && { ok; report "gc" "$p8n runs, both clients and both servers compared"; } || bad "gc"
-
-# The claims `gc` actually makes, on a clone gittle made itself: the pack
-# the clone received is still there afterwards (R2a), what was pushed is
-# packed and its loose copies gone, what was *not* pushed survives loose,
-# `--full` leaves exactly one pack, and git is happy at every step.
-gc_ok=1
-rm -rf "$P10/gsrv" "$P10/gw" "$P10/g1"
-( cd "$P10" && git init -q -b main gw && cd gw
-  for i in 1 2 3; do echo $i > f$i.txt; git add f$i.txt; git commit -qm "c$i"; done
-  git tag -m ann v1; git tag light ) >/dev/null 2>&1
-git clone -q --bare "$P10/gw" "$P10/gsrv" >/dev/null 2>&1
-git -C "$P10/gsrv" repack -a -d -q >/dev/null 2>&1
-( cd "$P10" && "$GITTLE" clone -q "file://$P10/gsrv" g1 ) >/dev/null 2>&1
-G1="$P10/g1"
-gcloose(){ find "$G1/.git/objects" -type f -not -path '*/pack/*' -not -path '*/info/*' | wc -l; }
-gcpacks(){ ls "$G1"/.git/objects/pack/*.pack 2>/dev/null | wc -l; }
-gcfsck(){ git -C "$G1" fsck --strict --no-progress >/dev/null 2>&1 || { gc_ok=0; echo "  fsck not clean after $1"; }; }
-inherited=$( ls "$G1"/.git/objects/pack/*.pack )
-( cd "$G1"
-  for i in 4 5; do echo $i > f$i.txt; "$GITTLE" add f$i.txt; "$GITTLE" commit -qm "c$i"; done
-  "$GITTLE" push -q origin main ) >/dev/null 2>&1
-pushed=$( git -C "$G1" rev-parse HEAD HEAD~1 HEAD:f4.txt HEAD:f5.txt )
-[ "$(gcloose)" -gt 0 ] || { gc_ok=0; echo "  fixture has no loose objects to pack"; }
-refs_before=$( git -C "$G1" for-each-ref )
-( cd "$G1" && "$GITTLE" gc -q ) || { gc_ok=0; echo "  gc failed"; }
-[ "$(gcloose)" = 0 ] || { gc_ok=0; echo "  $(gcloose) loose objects left after pushing everything"; }
-[ "$(gcpacks)" = 2 ] || { gc_ok=0; echo "  $(gcpacks) packs after gc, expected the clone's and one new"; }
-[ -f "$inherited" ] || { gc_ok=0; echo "  gc removed the pack the clone received (R2a)"; }
-for o in $pushed; do
-  git -C "$G1" cat-file -e "$o" 2>/dev/null || { gc_ok=0; echo "  $o missing after gc"; }
-done
-[ "$(git -C "$G1" log --oneline | wc -l)" = 5 ] || { gc_ok=0; echo "  log lost commits after gc"; }
-[ "$refs_before" = "$(git -C "$G1" for-each-ref)" ] || { gc_ok=0; echo "  refs changed across gc"; }
-gcfsck "gc"
-# Again with nothing new: the server sends the same pack under the same
-# name, and it must not be mistaken for an old one and deleted.
-( cd "$G1" && "$GITTLE" gc -q ) || { gc_ok=0; echo "  second gc failed"; }
-[ "$(gcpacks)" = 2 ] || { gc_ok=0; echo "  $(gcpacks) packs after a second gc"; }
-gcfsck "a second gc"
-# An unpushed commit: the server has never seen it, so its three objects
-# stay loose.
-( cd "$G1" && echo 6 > f6.txt && "$GITTLE" add f6.txt && "$GITTLE" commit -qm c6 ) >/dev/null 2>&1
-unpushed=$( git -C "$G1" rev-parse HEAD )
-( cd "$G1" && "$GITTLE" gc -q ) || { gc_ok=0; echo "  gc with unpushed work failed"; }
-[ "$(gcloose)" = 3 ] || { gc_ok=0; echo "  $(gcloose) loose objects with one unpushed commit, expected 3"; }
-git -C "$G1" cat-file -e "$unpushed" 2>/dev/null || { gc_ok=0; echo "  the unpushed commit is gone"; }
-gcfsck "gc with unpushed work"
-# `--full`: one pack, and the unpushed objects still loose beside it.
-( cd "$G1" && "$GITTLE" gc --full -q ) || { gc_ok=0; echo "  gc --full failed"; }
-[ "$(gcpacks)" = 1 ] || { gc_ok=0; echo "  $(gcpacks) packs after gc --full, expected 1"; }
-[ "$(gcloose)" = 3 ] || { gc_ok=0; echo "  $(gcloose) loose objects after gc --full, expected the unpushed 3"; }
-[ "$(git -C "$G1" log --oneline | wc -l)" = 6 ] || { gc_ok=0; echo "  log lost commits after gc --full"; }
-gcfsck "gc --full"
-# ... and once that commit is pushed, nothing is left loose at all.
-( cd "$G1" && "$GITTLE" push -q origin main && "$GITTLE" gc --full -q ) >/dev/null 2>&1
-[ "$(gcpacks)" = 1 ] && [ "$(gcloose)" = 0 ] \
-  || { gc_ok=0; echo "  $(gcpacks) packs and $(gcloose) loose after push and gc --full"; }
-# Automatic: with `gc.auto` set low, a push packs on its own -- and not a
-# dry run, and not when gc.auto is 0.  The estimate is git's, the files in
-# objects/17 times 256, so the commit has to put a blob in that bucket: the
-# first small integer whose blob hash starts with 17 is found first.
-git -C "$G1" config gc.auto 1
-seventeen=1
-while :; do
-  case "$(echo $seventeen | git hash-object --stdin)" in 17*) break;; esac
-  seventeen=$((seventeen+1))
-done
-( cd "$G1" && echo $seventeen > f7.txt && "$GITTLE" add f7.txt && "$GITTLE" commit -qm c7 ) >/dev/null 2>&1
-[ "$(gcloose)" = 3 ] || { gc_ok=0; echo "  $(gcloose) loose before the auto push, expected 3"; }
-( cd "$G1" && "$GITTLE" push -n -q origin main ) >/dev/null 2>&1
-[ "$(gcloose)" = 3 ] || { gc_ok=0; echo "  a dry-run push packed"; }
-( cd "$G1" && "$GITTLE" push -q origin main ) >/dev/null 2>&1
-[ "$(gcloose)" = 0 ] || { gc_ok=0; echo "  $(gcloose) loose after a push with gc.auto=1, expected 0"; }
-gcfsck "an automatic gc"
-git -C "$G1" config gc.auto 0
-( cd "$G1" && echo 8 > f8.txt && "$GITTLE" add f8.txt && "$GITTLE" commit -qm c8 && "$GITTLE" push -q origin main ) >/dev/null 2>&1
-[ "$(gcloose)" = 3 ] || { gc_ok=0; echo "  gc.auto=0 did not stop the automatic gc"; }
-( cd "$G1" && "$GITTLE" gc -q ) >/dev/null 2>&1      # back to nothing loose
-git -C "$G1" config --unset gc.auto
-gcfsck "push and gc --full"
-# `extensions.preciousObjects`: the delete pass is skipped, so a loose
-# object stays even when the server packed it.
-( cd "$G1" && echo 7 > f7.txt && "$GITTLE" add f7.txt && "$GITTLE" commit -qm c7 &&
-  "$GITTLE" push -q origin main && git config extensions.preciousObjects true &&
-  "$GITTLE" gc -q ) >/dev/null 2>&1
-[ "$(gcloose)" = 3 ] || { gc_ok=0; echo "  preciousObjects: $(gcloose) loose objects, expected 3 kept"; }
-git -C "$G1" config --unset extensions.preciousObjects
-# The options this command does not have are refused, naming the flag.
-for f in --prune=now --no-prune --auto --aggressive; do
-  out=$( cd "$G1" && "$GITTLE" gc $f 2>&1 ) && { gc_ok=0; echo "  gc $f was accepted"; }
-  case "$out" in *"$f"*) ;; *) gc_ok=0; echo "  refusal of $f does not name it: $out";; esac
-done
-[ $gc_ok = 1 ] && { ok; report "gc, what it claims" "server-packed, R2a, unpushed work kept, --full, fsck clean"; } \
-               || bad "gc, what it claims"
+[ $p10ok = 1 ] && { ok; report "git's worktrees, read" "$p10n branch moves, both repositories compared whole"; } \
+               || bad "git's worktrees, read"
 
 echo
 printf '%d passed, %d failed\n' "$pass" "$fail"

@@ -159,17 +159,6 @@ proc subject*(message: string): string =
     first = false
     i = next
 
-proc subjectLine*(message: string): string =
-  ## Just the **first** line of the subject, unfolded and untrimmed.
-  ##
-  ## `%f` uses this where `%s` uses the folded subject
-  ## (`pretty.c`: `strchrnul(..., '\n')` before `format_sanitized_subject`), so
-  ## a commit whose subject wraps onto a second line sanitises to the first
-  ## line alone.  Two placeholders, two different notions of "the subject".
-  let start = message.skipBlankLines(0)
-  let eol = message.find('\n', start)
-  if eol < 0: message[start .. ^1] else: message[start ..< eol]
-
 proc body*(message: string): string =
   ## Everything after the subject and the blank lines under it, **verbatim**.
   ##
@@ -224,29 +213,6 @@ proc joinMessages*(parts: openArray[string]): string =
     if result.len > 0: result.add '\n'
     result.add p
     if result.len > 0 and result[^1] != '\n': result.add '\n'
-
-proc appendSignoff*(msg: string, id: Ident): string =
-  ## `Signed-off-by: Name <email>`, separated from the message by a blank line
-  ## unless the message already ends in a trailer-looking line.
-  let line = "Signed-off-by: " & id.name & " <" & id.email & ">"
-  result = msg
-  if result.len == 0:
-    return line & "\n"
-  if not result.endsWith("\n"): result.add "\n"
-  # A blank line goes in unless the last paragraph is already trailers.  git's
-  # trailer machinery is far larger than this; the case that matters is not
-  # separating `Signed-off-by` from a `Signed-off-by` that is already there.
-  var lastPara = ""
-  for line2 in result.strip(leading = false).splitLines:
-    if line2.strip().len == 0: lastPara = ""
-    else: lastPara.add line2 & "\n"
-  var allTrailers = lastPara.len > 0
-  for l in lastPara.splitLines:
-    if l.len == 0: continue
-    let colon = l.find(": ")
-    if colon <= 0: allTrailers = false
-  if not allTrailers: result.add "\n"
-  result.add line & "\n"
 
 # ---------------------------------------------------------------------------
 # Writing
